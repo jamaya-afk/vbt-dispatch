@@ -813,6 +813,27 @@ body.drv-dark #ticket-input{background:#252b3b;border-color:#2a3447;color:#e2e7f
 .fm-place.pickup{border-color:#eab308}.fm-place.jobsite{border-color:#f97316}
 .leaflet-div-icon{background:transparent;border:0}
 @media(max-width:900px){.fm-wrap{grid-template-columns:1fr;grid-template-rows:auto 1fr;height:auto}.fm-side{border-right:0;border-bottom:1px solid var(--bdr);max-height:46vh}.fm-map{height:52vh}.fm-card{max-height:none}}
+/* ── WEEKLY SCHEDULE ── */
+#schedule-content{padding:16px}
+.wk-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.wk-nav{display:flex;align-items:center;gap:8px;font-size:15px}.wk-nav button{width:34px;height:34px;border:1px solid var(--bdr);background:var(--bg);border-radius:8px;font-size:18px;cursor:pointer;color:var(--txt)}.wk-nav button.wide{width:auto;padding:0 12px;font-size:13px}
+.wk-owed{border:1px solid var(--Ad);background:var(--Ab);border-radius:10px;padding:10px 12px;margin-bottom:12px}.wk-owed-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+.wk-chips{display:flex;gap:6px;overflow-x:auto;padding:8px 0 2px}.wk-chip{flex:none;text-align:left;border:1px solid var(--Ad);background:var(--bg);border-radius:8px;padding:6px 10px;font:inherit;font-size:12px;color:var(--txt);cursor:pointer}.wk-chip small{display:block;color:var(--txt2);font-size:11px}
+.wk-scroll{overflow:auto;max-width:100%;border:1px solid var(--bdr);border-radius:10px;background:var(--bg)}
+table.wk{border-collapse:separate;border-spacing:0;width:100%}.wk thead th{position:sticky;top:0;z-index:2;background:var(--bg2);text-align:left;padding:8px 10px;font-size:12px;border-bottom:1px solid var(--bdr2);border-right:1px solid var(--bdr);min-width:172px}
+.wk .wk-corner,.wk tbody th{position:sticky;left:0;z-index:1;min-width:84px;width:84px;background:var(--bg2);border-right:1px solid var(--bdr2)}.wk .wk-corner{z-index:3}
+.wk tbody th{vertical-align:top;padding:10px 8px;border-bottom:1px solid var(--bdr2);text-align:left}.wk tr.now th{background:var(--Bb)}.wk-dow{font-size:14px;font-weight:700}.wk-dnum{font-size:12px;color:var(--txt2);font-weight:500}
+.wk-no{width:68px;margin-top:8px;border:1px solid var(--bdr);border-radius:6px;padding:4px 6px;font:inherit;font-size:12px;background:var(--bg);color:var(--txt)}
+.wk td{vertical-align:top;padding:6px;border-right:1px solid var(--bdr);border-bottom:1px solid var(--bdr2);min-width:172px}.wk td.past{background:var(--bg2)}.wk td.over{outline:2px solid var(--B);outline-offset:-2px}
+.wk-card{border:1px solid var(--bdr2);background:var(--bg);border-radius:8px;padding:7px 9px;margin-bottom:6px;font-size:12px;line-height:1.35;cursor:pointer;color:var(--txt)}.wk-card[draggable]{cursor:grab}.wk-card:hover{border-color:var(--B)}
+.wk-card.in-progress{background:var(--Bb);border-color:var(--Bd)}.wk-card.awaiting-approval,.wk-card.ready-to-bill,.wk-card.completed{background:var(--Gb);border-color:var(--Gd)}.wk-card.unassigned,.wk-card.rejected{background:var(--Rb);border-color:var(--Rd)}.wk-card.out{background:var(--Pb);border-color:var(--Pd)}
+.wk-top{display:flex;justify-content:space-between;gap:6px}.wk-top i{font-style:normal;font-size:11px;color:var(--txt2)}.wk-code{color:var(--txt2)}.wk-load{font-weight:600;margin:2px 0}.wk-sub{color:var(--txt2);font-size:11px;overflow-wrap:anywhere}
+.wk-warn{color:var(--R);font-size:12px;line-height:1.4;margin-top:3px}.wk-help{font-size:12px;color:var(--txt2);line-height:1.5}.wk-empty{padding:28px;text-align:center;color:var(--txt2)}
+.wk-add{width:100%;border:1px dashed var(--bdr2);background:transparent;border-radius:8px;padding:5px;font:inherit;font-size:12px;color:var(--txt2);cursor:pointer}.wk-add:hover{color:var(--B);border-color:var(--B)}
+.wk-row3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.wk-row3 input,.wk-row3 select{width:100%;min-width:0}.wk-crew input:not([type=checkbox]),.wk-crew select{width:100%;min-width:0;padding:8px 10px;border:1px solid var(--bdr);border-radius:8px;font:inherit;font-size:13px;background:var(--bg);color:var(--txt)}.wk-crew{border:1px solid var(--bdr);border-radius:8px}.wk-crew-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 84px;gap:8px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--bdr)}.wk-crew-row:last-of-type{border-bottom:0}.wk-crew-row label{display:flex;gap:8px;align-items:center;margin:0;text-transform:none;letter-spacing:0;font-size:13px;font-weight:500;color:var(--txt)}.wk-crew-row input[type=checkbox]{width:18px;height:18px;margin:0}
+.wk-sum{display:flex;gap:18px;font-size:13px;flex-wrap:wrap}.wk-sum b{font-size:18px}.wk-sum .hot{color:var(--A)}.wk-put{border:1px solid var(--bdr);border-radius:8px;padding:10px 12px}.wk-put summary{font-weight:600;font-size:13px;cursor:pointer;margin-bottom:6px}
+.wk-imp{border-collapse:collapse;font-size:12px}.wk-imp th{position:sticky;top:0;background:var(--bg2);text-align:left;padding:6px;white-space:nowrap;z-index:1}.wk-imp td{padding:4px 6px;border-top:1px solid var(--bdr);vertical-align:top}.wk-imp input:not([type=checkbox]),.wk-imp select{font:inherit;font-size:12px;padding:4px 6px;border:1px solid var(--bdr);border-radius:6px;background:var(--bg);color:var(--txt)}.wk-imp select.need{border-color:var(--R)}.wk-imp .note td{border-top:0;color:var(--A);padding-top:0}.wk-imp .note span{color:var(--txt2)}.wk-imp tr.have{opacity:.6}.wk-imp .days{white-space:nowrap}.wk-imp .days .old{color:var(--txt3)}
+@media(max-width:640px){.wk-row3{grid-template-columns:1fr}.wk .wk-corner,.wk tbody th{min-width:68px;width:68px}.wk-no{width:54px}}
 </style>
 </head>
 <body>
@@ -826,6 +847,10 @@ body.drv-dark #ticket-input{background:#252b3b;border-color:#2a3447;color:#e2e7f
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
         <span>Dispatch</span>
         <span class="nav-badge" id="today-badge" style="display:none">0</span>
+      </button>
+      <button class="nav-item" data-tab="schedule" onclick="goTab('schedule')" id="nav-schedule">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+        <span>Weekly schedule</span>
       </button>
       <button class="nav-item" data-tab="calendar" onclick="goTab('calendar')" id="nav-calendar">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
@@ -894,6 +919,10 @@ body.drv-dark #ticket-input{background:#252b3b;border-color:#2a3447;color:#e2e7f
       <!-- DISPATCH BOARD -->
       <div class="section active" id="sec-today">
         <div id="today-content"></div>
+      </div>
+      <!-- WEEKLY SCHEDULE: drivers across, days down (schedule.js) -->
+      <div class="section" id="sec-schedule">
+        <div id="schedule-content"></div>
       </div>
       <!-- CALENDAR: scheduled work by date (planning); the board is about now -->
       <div class="section" id="sec-calendar">
@@ -1604,6 +1633,7 @@ function goTab(tab) {
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
 
   if (tab === 'today')    { document.getElementById('sec-today').classList.add('active'); document.getElementById('page-title').textContent = 'Dispatch'; renderToday(); }
+  if (tab === 'schedule') { document.getElementById('sec-schedule').classList.add('active'); document.getElementById('page-title').textContent = 'Weekly schedule'; renderSchedule(); }
   if (tab === 'calendar') { document.getElementById('sec-calendar').classList.add('active'); document.getElementById('page-title').textContent = 'Calendar'; renderCalendar(); }
   if (tab === 'pos')      { document.getElementById('sec-pos').classList.add('active'); document.getElementById('page-title').textContent = 'Purchase Orders'; renderPOsList(); loadAll().then(() => { if (currentTab === 'pos') renderPOsList(); }); }
   if (tab === 'approvals'){ document.getElementById('sec-approvals').classList.add('active'); document.getElementById('page-title').textContent = 'Approvals'; renderApprovals(); loadAll().then(() => { if (currentTab === 'approvals') { renderApprovals(); updateApproveBadge(); } }); }
@@ -3262,7 +3292,9 @@ function tripCard(l) {
     : ((l.timestamps?.start || l.timestamps?.arrivedPickup || l.timestamps?.completed)
         ? [{ tripNum: 1, timestamps: { ...(l.timestamps || {}) }, isoStamps: { ...(l.isoStamps || {}) } }]
         : []);
-  const totalTrips = Math.max(1, Number(l.loadsAssigned) || 1);
+  // On a shared job the driver can haul while the job still owes loads; his
+  // own count is a share, shown beside it.
+  const totalTrips = l.order ? l.order.myTotal : Math.max(1, Number(l.loadsAssigned) || 1);
   const tripsDone = trips.filter(t => t.timestamps?.completed).length;
   // Active trip = in-progress trip OR (if none in progress and more remain) a
   // not-yet-started slot. Used to drive the step-button rendering for the CURRENT trip only.
@@ -3348,7 +3380,7 @@ function tripCard(l) {
   const stopEarly = (totalTrips > 1 && doneCount > 0 && !submitted) ? (
       !hasImage ? `<button class="btn ghost" style="width:100%;margin-top:8px" onclick="openTicketUpload('${l.loadId}')">Ticket photo — needed to stop early</button>`
       : !hasSig ? `<button class="btn ghost" style="width:100%;margin-top:8px" onclick="openSig('${l.loadId}')">Customer signature — needed to stop early</button>`
-      : `<button class="btn ghost" style="width:100%;margin-top:8px" onclick="if(confirm('Stop here and submit ${doneCount} completed of ${totalTrips} as incomplete?${started ? ' The trip under way is not counted.' : ''}')){openIncompleteDialog('${l.loadId}', ${totalTrips}, ${Number(l.tripsCompleted) || 0})}">Stop early — submit ${doneCount} completed as incomplete</button>`) : '';
+      : `<button class="btn ghost" style="width:100%;margin-top:8px" onclick="if(confirm('${l.order ? `Submit your ${doneCount} load${doneCount === 1 ? '' : 's'}? The rest stay on the job for the next driver.` : `Stop here and submit ${doneCount} completed of ${totalTrips} as incomplete?`}${started ? ' The trip under way is not counted.' : ''}')){${l.order ? `tripAction('${l.loadId}','incomplete')` : `openIncompleteDialog('${l.loadId}', ${totalTrips}, ${Number(l.tripsCompleted) || 0})`}}">${l.order ? `Done for now — submit my ${doneCount} load${doneCount === 1 ? '' : 's'}` : `Stop early — submit ${doneCount} completed as incomplete`}</button>`) : '';
   // Sent back by the office: the photo or the signature it named can be redone here, then Submit again.
   const redoBtns = rejected ? `<div style="display:flex;gap:8px;margin-bottom:8px"><button class="btn ghost" style="flex:1" onclick="openTicketUpload('${l.loadId}')">Replace ticket photo</button><button class="btn ghost" style="flex:1" onclick="openSig('${l.loadId}')">Sign again</button></div>` : '';
   if (allTripsDone && !hasImage && !submitted) {
@@ -3475,7 +3507,11 @@ function tripCard(l) {
         <dt>Deliver</dt><dd><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px;display:inline-block;vertical-align:-2px;flex-shrink:0"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg> ${l.deliveryLocation || l.city}</dd>
         ${l.jobCode ? `<dt>Job Code</dt><dd><b>${l.jobCode}</b></dd>` : ''}
         <dt>Material</dt><dd>${l.material}</dd>
-        <dt>Loads</dt><dd><b>${l.loadsAssigned}</b> loads</dd>
+        <dt>Loads</dt><dd>${l.order ? `<b>${l.order.share}</b> your share · job has ${l.order.delivered} of ${l.order.ordered} done` : `<b>${l.loadsAssigned}</b> loads`}</dd>
+        ${l.order && l.order.siteName ? `<dt>Site</dt><dd>${escapeHtml(l.order.siteName)}</dd>` : ''}
+        ${l.order && l.order.lots ? `<dt>Lots</dt><dd><b>${escapeHtml(l.order.lots)}</b></dd>` : ''}
+        ${l.order && (l.order.superName || l.order.superPhone) ? `<dt>Super</dt><dd>${escapeHtml(l.order.superName)}${l.order.superPhone ? ` <a href="tel:${escapeHtml(l.order.superPhone.replace(/[^\d+]/g, ''))}">${escapeHtml(l.order.superPhone)}</a>` : ''}</dd>` : ''}
+        ${l.order && l.order.note ? `<dt>Note</dt><dd class="notes">${escapeHtml(l.order.note)}</dd>` : ''}
         ${l.truckLabel || l.trailerLabel ? `<dt>Rig</dt><dd>${escapeHtml(l.truckLabel || 'no truck')}${l.trailerLabel ? ' + trailer ' + escapeHtml(l.trailerLabel) : ''}</dd>` : ''}
         ${l.notes ? `<dt>Notes</dt><dd class="notes">${l.notes}</dd>` : ''}
       </dl>
@@ -5757,6 +5793,9 @@ async function liveCheck(force) {
     } else if (currentTab === 'today') {
       await loadAll();          // Load Details, Edit PO and the sheet read the client copy too
       await renderToday();
+    } else if (currentTab === 'schedule') {
+      await loadAll();
+      await renderSchedule();   // an open form is its own window; the week behind it repaints
     } else if (currentTab === 'calendar') {
       await loadAll();          // Load Details reads the client copy of the loads
       await renderCalendar();
@@ -8282,5 +8321,6 @@ function fmStopTicker() { if (fm.ticker) { clearInterval(fm.ticker); fm.ticker =
 // ── START ────────────────────────────────────────────────────────────────────
 init();
 </script>
+<script src="/app/schedule.js"></script>
 </body>
 </html>
