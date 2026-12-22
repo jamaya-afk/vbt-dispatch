@@ -274,22 +274,81 @@ built-in default that is in the source and therefore **public**.
 
 ## Vehicle inspection, holds and clearance
 
-- **The inspection is the driver's, item by item.** Start day asks OK or Defect
-  for each item; nothing is pre-selected and an unanswered item refuses the
-  day. A defect needs his description.
-- **Blocking defects hold the truck** — Brakes, Tires and wheels, Steering,
-  Coupling / fifth wheel — whatever the driver declares. For any other defect
-  he states whether the truck is safe to drive today; "not safe" holds it too.
+**Not a statement of regulatory compliance.** The workflow below was built
+against 13 CCR §1215 and §1234, 49 CFR §396.11 and FMCSA guidance as a
+reference; whether it satisfies the carrier's obligations for its vehicle
+classes is for the carrier's compliance adviser to confirm (PAPERWORK.md §10).
+
+Two different records, never confused:
+
+- **Pre-trip inspection — before a truck is driven.** At Start day, and again
+  for the replacement truck at every truck change (the change is refused
+  without it). Fifteen items, each answered OK or Defect by the driver; nothing
+  is pre-selected; signed. The record names the truck and the trailer attached.
+- **End-of-day vehicle report — at the completion of the day's work.** End day
+  asks, for every vehicle driven that day, either an explicit "no defects found
+  or reported today" or the defects, with one signature. Defects reported at
+  the pre-trip the same day are part of that vehicle's report. A day the
+  office had to close has no such report: none is invented, and the review and
+  the printed report say so.
+
+The checklist says why each item is asked: **required** (the components the
+regulations list: service brakes and trailer brake connections, parking brake,
+steering, lights and reflectors, tires, horn, windshield wipers, mirrors,
+coupling devices, wheels and rims, emergency equipment), **company** (on
+Valley Best's own Daily Log: oil and water, insurance and registration) or
+**reminder** (fluid leaks, trailer and tarp).
+
+- **Blocking defects hold the truck** — Brakes, Trailer brake connections,
+  Parking brake, Steering, Tires and wheels, Coupling / fifth wheel — whatever
+  the driver declares, at the pre-trip or at the end of the day. For any other
+  defect he states whether the truck is safe to drive; "not safe" holds it too.
 - **A held truck cannot be dispatched**: no Start day, truck change, Quick
-  Assign, new PO or added load on it (`force` does not override a hold), and no
-  trip starts on a load already planned on it. The board shows it HELD.
-- **Clearance is recorded by an admin** on Dispatch → Vehicle Defects: the
-  decision, the person responsible, the repair. A blocking defect clears only
-  by a repair. A minor report with no hold may be closed by the office.
-- **Nothing is overwritten**: the original inspection stays with the report;
-  closing, reopening (with a reason) and closing again are appended.
+  Assign, new PO or added load on it (`force` does not override a hold), no
+  driver put on a load that sits on it, and no trip starts on such a load.
+- **Clearance is recorded by an admin**: the decision, the person responsible,
+  the repair. A blocking defect clears only by a repair.
+- **Nothing is overwritten**: the inspection and the report stay as the driver
+  made them; closing, reopening (with a reason) and closing again are appended.
+- **The next driver** is shown the truck's open defect reports (and must
+  acknowledge them) and its last end-of-day report; both are recorded on his
+  own pre-trip.
+- **Retrieval and retention**: `GET /api/dvir?from&to&truckId&driverId` lists
+  every report; `GET /api/shifts/:id/dvir` prints one page per vehicle (Today →
+  Drivers' day → Inspection report). Reports live with the dispatch data and
+  nothing prunes them, so they are retrievable for as long as the data is.
 - API: `GET /api/defect-reports`, `POST /api/defect-reports/:id/resolve`,
   `POST /api/defect-reports/:id/reopen`.
+
+## Pre-loads
+
+A truck loaded today for delivery on a later day is a **pre-load**, not an
+unfinished delivery. At End day the driver ticks the loaded-and-not-delivered
+trips that are pre-loads. From then on: the Daily Log of the day it was loaded
+shows "Pre-load — loaded for a later day" (listed, not counted, no exception),
+the end-of-day review lists it as a note, the load stays the driver's over a
+night or a weekend, and the delivery is counted on the day it is delivered
+("Completed (pre-loaded *date*)"). The day that loaded it never changes when
+the delivery happens, so a signed Daily Log stays signed.
+
+## Billing basis
+
+A per-ton price needs a billing basis, and it is never assumed in silence:
+
+- **Planned quantity** — the per-load rule (25 t per load by default).
+- **Scale-ticket quantity** — the net tons on the tickets of delivered trips.
+- **Other, contract-defined** — the app does not compute it: the load reads as
+  not priceable, with the contract note, and is billed by hand.
+
+Set on the customer (Customers → edit; who set it and when are kept) or on one
+order (`PUT /api/pos/:id/billing-basis`, with a reason; overrides the
+customer). Until someone sets it, a customer reads **not set — planned tons
+assumed**, and Load Details, the end-of-day review and the invoice packet say
+so. The basis, its source and whether it had been confirmed are **frozen into
+the batch** with the lines; a later change to the customer or the order
+changes nothing on a batch (the order's basis is refused once a load is
+batched). The packet prints billed tons beside scale-ticket tons and their
+difference; the billed amount is the batch's frozen amount.
 
 ## Documents from the records
 
@@ -306,6 +365,18 @@ reprint is the same document, with a record-version stamp.
 - **Packets**: per freight (Freight Bill + delivery tickets) and per billing
   batch (the frozen invoice lines + delivery tickets) — Billing Batches →
   Packet.
+
+### Issued documents are not rewritten
+
+A delivery ticket is **issued** when its load is approved; a Freight Bill when
+its freight locks. The page is kept then, word for word, with who issued it,
+when, and a fingerprint. Afterwards, if anything it prints changes (a customer
+renamed, a jobsite or yard edited, a load voided), opening the document shows
+the **issued** page with a notice that the record has changed; `?current=1`
+shows the record as it reads now, marked as not the issued document. A new
+issue happens only through the record's own audited path, and every issue is
+listed. The signed Daily Log works the same way (`?signed=1`), and a billing
+batch's lines and basis are frozen on the batch.
 
 ### Sample documents
 

@@ -151,7 +151,7 @@ async function call(cookie, method, path, body) {
     // 2. Customer form: tab A opens Edit Customer; tab B switches the billing basis to actual tons; tab A changes the phone only.
     await page.evaluate(() => loadAll());
     await page.evaluate(id => openCustomerMasterForm(customers.find(c => c.id === id)), ttCust.id); await page.waitForTimeout(300);
-    chk('2. Edit Customer opened on the record as it was (planned basis)', await page.evaluate(() => `${!!document.getElementById('cm-name')} ${document.getElementById('cm-basis').value}`), 'true planned');
+    chk('2. Edit Customer opened on the record as it was: nobody has chosen a billing basis, and the form says so instead of showing planned as if it were a decision', await page.evaluate(() => `${!!document.getElementById('cm-name')} [${document.getElementById('cm-basis').value}] ${/Not set/.test(document.getElementById('cm-basis').selectedOptions[0].textContent)} ${document.getElementById('cm-basis').options.length}`), 'true [] true 4');
     chk('   tab B switches the customer to actual-tons billing', (await call(osc, 'PUT', `/api/customers/${ttCust.id}`, { billingBasis: 'actual' })).status, 200);
     const cmBody = await sent(/\/api\/customers\//, () => page.evaluate(id => { document.getElementById('cm-phone').value = '555-0100'; return saveCustomerMaster(id); }, ttCust.id));
     await page.waitForTimeout(600);
@@ -877,16 +877,16 @@ async function call(cookie, method, path, body) {
   chk('day card offers Start day before anything else', await d.page.evaluate(() => /Your day has not started/.test(document.getElementById('day-card').innerText)), true);
   await d.page.evaluate(() => openStartDay()); await d.page.waitForTimeout(400);
   let sd = await d.page.evaluate(() => ({ open: document.getElementById('startday-modal').style.display === 'flex', truck: document.getElementById('sd-truck').value, trailer: document.getElementById('sd-trailer').options.length, answered: document.querySelectorAll('.sd-ans[aria-pressed="true"]').length, items: document.querySelectorAll('.sd-item').length }));
-  chk("Start day form: today's dispatched truck prefilled (#12 — Beryle's load is on it; his usual #2 is only the fallback, OA7), trailer list, the 11 inspection items with NO answer pre-selected", `${sd.open} ${sd.truck} ${sd.trailer > 1} ${sd.items} ${sd.answered}`, 'true truck-12 true 11 0');
+  chk("Start day form: today's dispatched truck prefilled (#12 — Beryle's load is on it; his usual #2 is only the fallback, OA7), trailer list, the 15 inspection items with NO answer pre-selected, each tagged required / company / reminder", `${sd.open} ${sd.truck} ${sd.trailer > 1} ${sd.items} ${sd.answered} ${await d.page.evaluate(() => ['required', 'company', 'reminder'].map(w => Array.from(document.querySelectorAll('.sd-item small')).filter(x => x.textContent === w).length).join('/'))}`, 'true truck-12 true 15 0 11/2/2');
   chk("   the truck option says why it was chosen", await d.page.evaluate(() => document.querySelector('#sd-truck option[value="truck-12"]').textContent), "Truck #12 · today's load");
   await d.page.fill('#sd-odo', '41000');
   await d.page.evaluate(() => { const c = document.getElementById('sd-sig'); const ctx = c.getContext('2d'); ctx.beginPath(); ctx.moveTo(20, 80); ctx.lineTo(200, 90); ctx.stroke(); sdSig.markInk(); });
   await d.page.evaluate(() => submitStartDay()); await d.page.waitForTimeout(400);
   chk('   signed but with no item answered: refused — the app never answers the inspection (no day created)', (await call(mgr, 'GET', '/api/today')).data.shifts.length, 0);
   await d.page.evaluate(() => sdAnswer(0, 'ok')); await d.page.evaluate(() => submitStartDay()); await d.page.waitForTimeout(400);
-  chk('   one item answered of eleven: still refused', `${(await call(mgr, 'GET', '/api/today')).data.shifts.length} ${await d.page.evaluate(() => document.getElementById('sd-progress').textContent)}`, '0 1 of 11 answered');
+  chk('   one item answered of fifteen: still refused', `${(await call(mgr, 'GET', '/api/today')).data.shifts.length} ${await d.page.evaluate(() => document.getElementById('sd-progress').textContent)}`, '0 1 of 15 answered');
   await d.page.evaluate(() => sdAllOk());
-  chk("   the driver's one tap marks the unanswered items OK — his statement, made by him", await d.page.evaluate(() => `${document.querySelectorAll('.sd-ans[data-a="ok"][aria-pressed="true"]').length} ${document.getElementById('sd-safe').style.display}`), '11 none');
+  chk("   the driver's one tap marks the unanswered items OK — his statement, made by him", await d.page.evaluate(() => `${document.querySelectorAll('.sd-ans[data-a="ok"][aria-pressed="true"]').length} ${document.getElementById('sd-safe').style.display}`), '15 none');
   await d.page.evaluate(() => sdSig.clear());
   await d.page.evaluate(() => submitStartDay()); await d.page.waitForTimeout(400);
   chk('   refused without a signature (no day created)', (await call(mgr, 'GET', '/api/today')).data.shifts.length, 0);
@@ -946,7 +946,16 @@ async function call(cookie, method, path, body) {
   const closedSeg = (await call(mgr, 'GET', '/api/freight-segments')).data.segments[0];
   chk('   segment closed by the driver: 40 billable miles', `${closedSeg.status} ${closedSeg.billableMiles} ${closedSeg.closedBy}`, 'closed 40 beryle');
   await d.page.evaluate(() => openEndDay()); await d.page.waitForTimeout(300);
-  await d.page.fill('#ed-odo', '41080'); await d.page.evaluate(() => submitEndDay()); await d.page.waitForTimeout(1500);
+  const edOpen = await d.page.evaluate(() => ({ vehicles: document.querySelectorAll('.ed-veh').length, name: (document.querySelector('.ed-veh') || {}).innerText || '', chosen: document.querySelectorAll('.ed-veh [aria-pressed="true"]').length }));
+  chk('End day asks for the vehicle report on the truck he drove, with neither answer pre-selected', `${edOpen.vehicles} ${/Truck #12/.test(edOpen.name)} ${edOpen.chosen}`, '1 true 0');
+  await d.page.fill('#ed-odo', '41080'); await d.page.evaluate(() => submitEndDay()); await d.page.waitForTimeout(500);
+  chk('   refused with no answer about the truck (the day stays open)', (await call(mgr, 'GET', '/api/today')).data.shifts.find(x => x.driverId === 'beryle').status, 'open');
+  await d.page.click('.ed-veh .ed-none'); await d.page.evaluate(() => submitEndDay()); await d.page.waitForTimeout(500);
+  chk('   "No defects found or reported today" chosen but not signed: still refused', (await call(mgr, 'GET', '/api/today')).data.shifts.find(x => x.driverId === 'beryle').status, 'open');
+  await d.page.evaluate(() => { const c = document.getElementById('ed-sig'); const ctx = c.getContext('2d'); ctx.beginPath(); ctx.moveTo(20, 80); ctx.lineTo(200, 90); ctx.stroke(); edSig.markInk(); });
+  await d.page.evaluate(() => submitEndDay()); await d.page.waitForTimeout(1500);
+  const vr = ((await call(mgr, 'GET', '/api/today')).data.shifts.find(x => x.driverId === 'beryle') || {}).vehicleReports || [];
+  chk('   signed: the day closes with an explicit no-defect report on Truck #12', vr.map(r => `${r.truckNum} ${r.noDefect} ${r.kind}`).join('|'), 'Truck #12 true end-of-day');
   const ended = (await call(mgr, 'GET', '/api/today')).data.shifts.find(x => x.driverId === 'beryle');
   chk('End day: 80 daily, 40 billable, 40 non-billable — derived', `${ended.status} ${ended.dailyMiles} ${ended.billableMiles} ${ended.nonBillableMiles}`, 'closed 80 40 40');
   chk('   day card says the day is closed with the miles, not "not started"', await d.page.evaluate(() => { const t = document.getElementById('day-card').innerText.replace(/\s+/g, ' '); return /Day closed · Truck #12/.test(t) && /80 miles today \(40 on freight\)/.test(t) && !/has not started/.test(t); }), true);   // the day ran on #12, today's dispatched truck (OA7)
@@ -955,7 +964,7 @@ async function call(cookie, method, path, body) {
   chk('day card offers "Review & sign Daily Log" once the day is closed and unsigned', await d.page.evaluate(() => /Review & sign Daily Log/.test(document.getElementById('day-card').innerText)), true);
   await d.page.evaluate(() => openDailyLog()); await d.page.waitForTimeout(1500);
   const dl1 = await d.page.evaluate(() => document.getElementById('dl-body').innerText.replace(/\s+/g, ' '));
-  chk('   the log is filled from the day: Beryle, Truck #12, 80 miles today, the freight row with its loads, the trips with tickets, the inspection, no fuel yet, a signature pad', `${/Day ended/.test(dl1)} ${/DRIVER Beryle/.test(dl1)} ${/TRUCK Truck #12/.test(dl1)} ${/Miles today 80/.test(dl1)} ${/Vulcan → 500 Main St, Merced/.test(dl1)} ${/37432862/.test(dl1)} ${/all 11 items satisfactory/.test(dl1)} ${/No fuel purchase recorded/.test(dl1)} ${await d.page.evaluate(() => !!document.getElementById('dl-sig'))}`, 'true true true true true true true true true');
+  chk('   the log is filled from the day: Beryle, Truck #12, 80 miles today, the freight row with its loads, the trips with tickets, the inspection, no fuel yet, a signature pad', `${/Day ended/.test(dl1)} ${/DRIVER Beryle/.test(dl1)} ${/TRUCK Truck #12/.test(dl1)} ${/Miles today 80/.test(dl1)} ${/Vulcan → 500 Main St, Merced/.test(dl1)} ${/37432862/.test(dl1)} ${/all 15 items satisfactory/.test(dl1)} ${/No fuel purchase recorded/.test(dl1)} ${await d.page.evaluate(() => !!document.getElementById('dl-sig'))}`, 'true true true true true true true true true');
   await d.page.evaluate(() => { document.querySelector('#dl-body details').open = true; });
   await d.page.fill('#dl-gal', '75'); await d.page.selectOption('#dl-yard', 'vbt');
   await d.page.evaluate(() => dlAddFuel(document.getElementById('dl-fuel-save').getAttribute('onclick').match(/'([^']+)'/)[1])); await d.page.waitForTimeout(1200);
@@ -1006,7 +1015,7 @@ async function call(cookie, method, path, body) {
   };
   // Day open again (Beryle ended the first one), so an odometer prompt WOULD
   // appear if VBT were treated as a freight start. It must not.
-  await call(drv, 'POST', '/api/shifts/start', { truckId: 'truck-2', odometer: 41080, inspection: { answers: Object.fromEntries(['Brakes', 'Tires and wheels', 'Lights and reflectors', 'Steering', 'Horn', 'Mirrors', 'Windshield and wipers', 'Coupling / fifth wheel', 'Trailer and tarp', 'Fluid leaks', 'Emergency equipment'].map(i => [i, 'ok'])) }, signature: PNG });
+  await call(drv, 'POST', '/api/shifts/start', { truckId: 'truck-2', odometer: 41080, inspection: { answers: Object.fromEntries((await call(drv, 'GET', '/api/shifts/current')).data.inspectionItems.map(i => [i, 'ok'])) }, signature: PNG });
   await d.page.evaluate(() => renderDriver()); await d.page.waitForTimeout(1200);
   chk('1. before anything: Start Load 1 of 3, indicator 1 of 3, 0 delivered', await cardState(), 'Start Load 1 of 3 | 1/3/0');
   console.log('── Driver: VBT pickup — one tap, no yard picker, no odometer, no freight ──');

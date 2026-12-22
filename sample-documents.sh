@@ -8,6 +8,7 @@
 #
 #   bash sample-documents.sh [output-dir]      (default: ./sample-documents)
 #   TICKET_DIR=dir-with-ticket-1.jpg..4.jpg     optional real scale-ticket photos
+#   BASIS=planned|actual                        the customer's billing basis (default actual: scale tickets)
 #
 # File mode, port 4670, test hooks on (used only to set the day's clock times,
 # which a real day gets from the taps). Stops any running server; resets
@@ -53,7 +54,7 @@ mg POST /api/drivers '{"username":"cornelio","password":"cornelio-sample-1","dis
 T3=$(mg POST /api/fleet/trucks '{"truckNum":"Truck #3","type":"End Dump"}' | jq "d['truck']['id']")
 TR=$(mg POST /api/fleet/trailers "{\"number\":\"3B\",\"type\":\"Transfer\",\"defaultTruckId\":\"$T3\"}" | jq "d['trailer']['id']")
 VM=$(mg POST /api/vendors '{"name":"Vulcan Madera","location":"40450 East Highway 145, Madera, CA","force":true}' | jq "d['vendor']['id']")
-mg POST /api/customers '{"name":"Dave Christian Construction","city":"North Fork"}' >/dev/null
+mg POST /api/customers "{\"name\":\"Dave Christian Construction\",\"city\":\"North Fork\",\"billingBasis\":\"${BASIS:-actual}\"}" >/dev/null
 mg POST /api/customer-prices '{"customer":"Dave Christian Construction","material":"3/4 Class 2 Base","unit":"ton","price":30}' >/dev/null
 mg POST /api/customers '{"name":"Valley Best (yard stock)","city":"Fowler"}' >/dev/null
 # ── Dispatch: entered once, by the office ──
@@ -81,7 +82,7 @@ dr POST /api/shifts/$SH/fuel '{"gallons":75,"yardId":"vbt"}' >/dev/null
 dr POST /api/loads/$PL/trip-action '{"action":"start-trip"}' >/dev/null
 dr POST /api/loads/$PL/trip-action '{"action":"arrived-pickup","yardId":"vbt"}' >/dev/null
 dr POST /api/loads/$PL/trip-action '{"action":"loaded","ticket":{"source":"vbt","number":"4721"}}' >/dev/null
-END=$(dr POST /api/shifts/$SH/end '{"odometer":85868}')
+END=$(dr POST /api/shifts/$SH/end "{\"odometer\":85868,\"vehicleReports\":[{\"truckId\":\"$T3\",\"noDefects\":true}],\"preloads\":[{\"loadId\":\"$PL\",\"tripNum\":1}],\"signature\":\"$(sig Cornelio)\"}")
 echo "end day: $(echo "$END" | jq "d.get('success'), d.get('error'), d.get('code')")"
 # The clock: a real day gets these from the taps. Here the whole day ran in
 # seconds, so the times of the paper are set (test hook for the shift; the
@@ -109,7 +110,8 @@ const { chromium } = require('playwright');
   const [B, out, date, fs, cl, pl, bid] = process.argv.slice(2);
   const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1000, height: 1300 } }); const p = await ctx.newPage();
   await p.goto(B + '/login'); await p.fill('input[name=username]', 'joshua'); await p.fill('input[name=password]', 'joshua123'); await p.click('button'); await p.waitForURL('**/app/');
-  const docs = { 'daily-log': `/api/daily-log/print?driverId=cornelio&date=${date}`, 'freight-bill': `/api/freight-segments/${fs}/freight-bill`, 'delivery-ticket': `/api/loads/${cl}/delivery-ticket`,
+  const [sh] = process.argv.slice(9);
+  const docs = { 'inspection-report': `/api/shifts/${sh}/dvir`, 'daily-log': `/api/daily-log/print?driverId=cornelio&date=${date}`, 'freight-bill': `/api/freight-segments/${fs}/freight-bill`, 'delivery-ticket': `/api/loads/${cl}/delivery-ticket`,
     'delivery-ticket-preload': `/api/loads/${pl}/delivery-ticket`, 'freight-packet': `/api/freight-segments/${fs}/packet`, 'billing-packet': `/api/billing-batches/${bid}/packet` };
   for (const [name, url] of Object.entries(docs)) {
     const r = await p.goto(B + url); await p.waitForTimeout(400);
@@ -120,7 +122,7 @@ const { chromium } = require('playwright');
   await b.close();
 })();
 JS
-NODE_PATH=${NODE_PATH:-/opt/node-tools/node_modules} node "$OUT/.render.js" "$B" "$OUT" "$TODAY" "$FS" "$CL" "$PL" "$BID"
+NODE_PATH=${NODE_PATH:-/opt/node-tools/node_modules} node "$OUT/.render.js" "$B" "$OUT" "$TODAY" "$FS" "$CL" "$PL" "$BID" "$SH"
 rm -f "$OUT/.render.js" $M $CD
 [ -n "${KEEP:-}" ] && { echo "KEEP: server left running on $PORT"; exit 0; }
 pkill -f '^node server.js' >/dev/null 2>&1; rm -f data.json data-ids.json telemetry.json

@@ -1224,6 +1224,13 @@ body.drv-dark #ticket-input{background:#252b3b;border-color:#2a3447;color:#e2e7f
       <div class="field"><label>Ending odometer</label>
         <input id="ed-odo" type="number" inputmode="numeric" min="0" step="1" placeholder="e.g. 85868">
         <div id="ed-odo-hint" style="font-size:11px;color:var(--txt3);margin-top:4px"></div></div>
+      <div class="field"><label>End-of-day vehicle report</label>
+        <div style="font-size:11px;color:var(--txt2);margin-bottom:6px">For every vehicle you drove today: no defects, or what you found or were told about. Nothing is filled in for you.</div>
+        <div id="ed-vehicles" style="display:grid;gap:8px"></div></div>
+      <div class="field" id="ed-preloads-field" style="display:none"><label>Loaded and not delivered</label><div id="ed-preloads" style="display:grid;gap:6px"></div></div>
+      <div class="field"><label>Driver signature</label>
+        <canvas class="sig-canvas" id="ed-sig" width="500" height="160"></canvas>
+        <button class="btn ghost" onclick="edSig && edSig.clear()" style="margin-top:6px;font-size:11px;padding:5px 10px">Clear</button></div>
     </div>
     <div class="modal-foot">
       <button class="btn ghost" onclick="closeEndDay()">Cancel</button>
@@ -1252,6 +1259,21 @@ body.drv-dark #ticket-input{background:#252b3b;border-color:#2a3447;color:#e2e7f
         <div class="field"><label>Trailer</label><select id="tc-trailer"></select></div>
       </div>
       <div class="field"><label>Starting odometer on new truck</label><input id="tc-to" type="number" inputmode="numeric" min="0" step="1"><div id="tc-to-hint" style="font-size:11px;color:var(--txt3);margin-top:4px"></div></div>
+      <div class="field"><label id="tc-insp-label">Pre-trip inspection of the new truck</label>
+        <div id="tc-known" style="display:none;margin-bottom:8px;padding:10px 12px;border:1px solid var(--A);border-radius:10px;font-size:12px;line-height:1.45"></div>
+        <div style="font-size:11px;color:var(--txt2);margin-bottom:6px">Inspect the truck you are changing to before you drive it. Answer every item.</div>
+        <div id="tc-items" style="display:grid;gap:5px"></div>
+        <button type="button" class="btn ghost" id="tc-allok-btn" onclick="tcAllOk()" style="margin-top:8px;width:100%;font-size:12px">I inspected every item — mark the unanswered ones OK</button>
+        <div id="tc-progress" style="font-size:11px;color:var(--txt3);margin-top:6px"></div>
+        <input id="tc-remarks" placeholder="Remarks" style="margin-top:8px">
+        <div id="tc-safe" style="display:none;margin-top:8px;padding:10px 12px;border:1px solid var(--R);border-radius:10px">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">Is this truck safe to drive today with this defect?</div>
+          <div style="display:flex;gap:8px"><button type="button" class="btn ghost" id="tc-safe-yes" onclick="tcSetSafe(true)" style="flex:1">Yes — safe to drive</button><button type="button" class="btn ghost" id="tc-safe-no" onclick="tcSetSafe(false)" style="flex:1">No — not safe</button></div>
+        </div>
+        <div id="tc-oos" style="display:none;margin-top:8px;padding:10px 12px;border:1px solid var(--R);border-radius:10px;font-size:12px;font-weight:600;color:var(--R)"></div></div>
+      <div class="field"><label>Driver signature</label>
+        <canvas class="sig-canvas" id="tc-sig" width="500" height="160"></canvas>
+        <button class="btn ghost" onclick="tcSig && tcSig.clear()" style="margin-top:6px;font-size:11px;padding:5px 10px">Clear</button></div>
     </div>
     <div class="modal-foot">
       <button class="btn ghost" onclick="closeTruckChange()">Cancel</button>
@@ -2892,7 +2914,7 @@ function openStartDay() {
   // Every item starts unanswered. The driver's taps are the inspection.
   sdAnswers = {}; sdSafe = null; sdAcked = false;
   document.getElementById('sd-items').innerHTML = info.inspectionItems.map((it, i) => `<div class="sd-item" data-item="${escapeAttr(it)}" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--bdr);border-radius:8px">
-      <span style="flex:1;font-size:13px;font-weight:500">${escapeHtml(it)}</span>
+      <span style="flex:1;font-size:13px;font-weight:500">${escapeHtml(it)}${inspBasisTag(it)}</span>
       <button type="button" class="btn ghost sd-ans" data-i="${i}" data-a="ok" onclick="sdAnswer(${i},'ok')" style="padding:6px 14px;font-size:12px">OK</button>
       <button type="button" class="btn ghost sd-ans" data-i="${i}" data-a="defect" onclick="sdAnswer(${i},'defect')" style="padding:6px 10px;font-size:12px">Defect</button></div>`).join('');
   sdRefresh();
@@ -2911,6 +2933,13 @@ function sdTruckChanged() {
   const usual = t && info.trailers.find(x => x.defaultTruckId === t.id);
   if (usual && !trSel.value) trSel.value = usual.id;
   sdAcked = false; if (document.querySelector('.sd-ans')) sdRefresh();
+}
+// Why an item is on the list: required by the inspection regulations, on the
+// company's own checklist, or a reminder. Shown small beside the item.
+function inspBasisTag(name) {
+  const c = ((window._shiftInfo || {}).inspectionChecklist || []).find(x => x.name === name); if (!c) return '';
+  const w = { required: ['required', 'var(--txt2)'], company: ['company', 'var(--B)'], reminder: ['reminder', 'var(--txt3)'] }[c.basis] || ['', ''];
+  return ` <small title="${escapeAttr(c.covers || '')}" style="font-size:9px;text-transform:uppercase;letter-spacing:.05em;color:${w[1]};font-weight:600">${w[0]}</small>`;
 }
 let sdAnswers = {}, sdSafe = null, sdAcked = false;
 function sdAnswer(i, a) { const it = window._shiftInfo.inspectionItems[i]; sdAnswers[it] = a; if (!Object.values(sdAnswers).includes('defect')) sdSafe = null; sdRefresh(); }
@@ -2996,12 +3025,58 @@ function openEndDay(openSegment) {
   document.getElementById('ed-odo').value = '';
   document.getElementById('ed-odo-hint').textContent = `${s.truckNum} started this leg at ${Number(floor).toLocaleString()}`;
   document.getElementById('endday-modal').style.display = 'flex';
+  edState = {}; edPaint();
+  const pl = window._shiftInfo.loadedNotDelivered || [];
+  document.getElementById('ed-preloads-field').style.display = pl.length ? '' : 'none';
+  document.getElementById('ed-preloads').innerHTML = pl.map((x, i) => `<label style="display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border:1px solid var(--bdr);border-radius:8px;text-transform:none;letter-spacing:0;font-weight:500;color:var(--txt);font-size:13px">
+      <input type="checkbox" class="ed-preload" data-i="${i}" style="width:20px;height:20px;margin:0;flex:none">
+      <span><b>${escapeHtml(x.material)}</b> · PO ${escapeHtml(x.poNumber || '—')}${x.ticketNumber ? ' · ticket ' + escapeHtml(x.ticketNumber) : ''}<br><span style="font-size:11px;color:var(--txt2)">Tick if this is a pre-load: loaded today, to be delivered on a later day. Leave it unticked if the delivery was simply not finished.</span></span></label>`).join('');
+  setTimeout(() => { edSig = sigPadInit('ed-sig'); }, 60);
+}
+// One answer per vehicle driven: 'none' (no defects found or reported today)
+// or 'defect' with the items, the driver's words and, for a minor defect,
+// whether it is safe to drive.
+let edState = {}, edSig = null;
+function edSet(truckId, patch) { edState[truckId] = { ...(edState[truckId] || { mode: null, defects: [], remarks: '', safe: null }), ...patch }; edPaint(); }
+function edToggle(truckId, item) { const st = edState[truckId]; const has = st.defects.includes(item); edSet(truckId, { defects: has ? st.defects.filter(x => x !== item) : [...st.defects, item] }); }
+function edPaint() {
+  const info = window._shiftInfo; const vs = info.vehiclesOperated || [];
+  document.getElementById('ed-vehicles').innerHTML = vs.map(v => {
+    const st = edState[v.truckId] || { mode: null, defects: [], remarks: '', safe: null };
+    const blocking = st.defects.filter(it => (info.blockingInspectionItems || []).includes(it));
+    const id = escapeAttr(v.truckId);
+    return `<div class="ed-veh" data-truck="${id}" style="border:1px solid var(--bdr);border-radius:10px;padding:10px 12px">
+      <div style="font-weight:700;font-size:13px;margin-bottom:8px">${escapeHtml(v.truckNum)}${v.trailers.length ? ' with trailer ' + escapeHtml(v.trailers.map(t => t.number).join(', ')) : ' — no trailer'}</div>
+      <div style="display:flex;gap:8px">
+        <button type="button" class="btn ghost ed-none" aria-pressed="${st.mode === 'none'}" onclick="edSet('${id}',{mode:'none',defects:[],safe:null})" style="flex:1;font-size:12px;${st.mode === 'none' ? 'background:var(--G);color:#fff;border-color:transparent' : ''}">No defects found or reported today</button>
+        <button type="button" class="btn ghost ed-def" aria-pressed="${st.mode === 'defect'}" onclick="edSet('${id}',{mode:'defect'})" style="flex:1;font-size:12px;${st.mode === 'defect' ? 'background:var(--R);color:#fff;border-color:transparent' : ''}">Report a defect</button>
+      </div>
+      ${st.mode === 'defect' ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:8px">${info.inspectionItems.map(it => `<button type="button" class="btn ghost" onclick="edToggle('${id}','${escapeAttr(it)}')" style="font-size:11px;padding:5px 9px;${st.defects.includes(it) ? 'background:var(--R);color:#fff;border-color:transparent' : ''}">${escapeHtml(it)}</button>`).join('')}</div>
+        <input placeholder="Describe the defect (required)" value="${escapeAttr(st.remarks)}" onchange="edState['${id}'].remarks=this.value" style="margin-top:8px">
+        ${blocking.length ? `<div style="margin-top:8px;font-size:12px;font-weight:600;color:var(--R)">${escapeHtml(blocking.join(', '))}: the truck will be held out of service until the office records the repair.</div>`
+          : st.defects.length ? `<div style="margin-top:8px;font-size:12px;font-weight:700">Safe to drive with this defect?</div><div style="display:flex;gap:8px;margin-top:4px"><button type="button" class="btn ghost" onclick="edSet('${id}',{safe:true})" style="flex:1;${st.safe === true ? 'background:var(--A);color:#fff' : ''}">Yes</button><button type="button" class="btn ghost" onclick="edSet('${id}',{safe:false})" style="flex:1;${st.safe === false ? 'background:var(--R);color:#fff' : ''}">No — hold the truck</button></div>` : ''}` : ''}
+    </div>`; }).join('') || '<div style="font-size:12px;color:var(--txt3)">No vehicle on record for this day.</div>';
 }
 function closeEndDay() { document.getElementById('endday-modal').style.display = 'none'; }
 async function submitEndDay() {
   const s = window._shiftInfo && window._shiftInfo.shift; if (!s) return;
+  const info = window._shiftInfo; const vs = info.vehiclesOperated || [];
+  const vehicleReports = [];
+  for (const v of vs) {
+    const st = edState[v.truckId];
+    if (!st || !st.mode) return toast(`Report on ${v.truckNum}: no defects, or what you found`, 'error');
+    if (st.mode === 'none') { vehicleReports.push({ truckId: v.truckId, noDefects: true }); continue; }
+    if (!st.defects.length) return toast(`${v.truckNum}: tick the defective item(s), or choose "No defects"`, 'error');
+    if (String(st.remarks || '').trim().length < 3) return toast(`${v.truckNum}: describe the defect`, 'error');
+    const blocking = st.defects.filter(it => (info.blockingInspectionItems || []).includes(it));
+    if (!blocking.length && st.safe === null) return toast(`${v.truckNum}: say whether it is safe to drive`, 'error');
+    vehicleReports.push({ truckId: v.truckId, defects: st.defects, remarks: st.remarks, ...(blocking.length ? {} : { safeToOperate: st.safe }) });
+  }
+  if (!edSig || !edSig.hasInk()) return toast('Sign the end-of-day vehicle report', 'error');
+  const pl = info.loadedNotDelivered || [];
+  const preloads = Array.from(document.querySelectorAll('.ed-preload:checked')).map(c => pl[Number(c.dataset.i)]).map(x => ({ loadId: x.loadId, tripNum: x.tripNum }));
   const btn = document.getElementById('ed-save'); btn.disabled = true;
-  const r = await api('POST', `/api/shifts/${s.id}/end`, { odometer: document.getElementById('ed-odo').value });
+  const r = await api('POST', `/api/shifts/${s.id}/end`, { odometer: document.getElementById('ed-odo').value, vehicleReports, preloads, signature: edSig.dataUrl() });
   btn.disabled = false;
   if (r.ok) { closeEndDay(); toast(`Day closed — ${r.shift.dailyMiles.toLocaleString()} miles today`, 'success'); return renderDriver(); }
   if (r.code === 'segment_open') return openEndDay(r.segment);
@@ -3117,21 +3192,62 @@ function openTruckChange() {
   sel.innerHTML = info.trucks.filter(t => t.id !== s.truckId).map(t => `<option value="${escapeAttr(t.id)}" ${t.inUseBy || t.status !== 'available' ? 'disabled' : ''}>${escapeHtml(t.truckNum)}${t.inUseBy ? ' — ' + escapeHtml(t.inUseBy) : ''}</option>`).join('');
   document.getElementById('tc-trailer').innerHTML = `<option value="">No trailer</option>` + info.trailers.map(t => `<option value="${escapeAttr(t.id)}" ${t.id === s.trailerId ? 'selected' : ''}>${escapeHtml(t.number)}</option>`).join('');
   document.getElementById('truckchange-modal').style.display = 'flex';
+  tcAnswers = {}; tcSafe = null; tcAcked = false; document.getElementById('tc-remarks').value = '';
+  document.getElementById('tc-items').innerHTML = info.inspectionItems.map((it, i) => `<div class="tc-item" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--bdr);border-radius:8px">
+      <span style="flex:1;font-size:13px;font-weight:500">${escapeHtml(it)}${inspBasisTag(it)}</span>
+      <button type="button" class="btn ghost tc-ans" data-i="${i}" data-a="ok" onclick="tcAnswer(${i},'ok')" style="padding:6px 14px;font-size:12px">OK</button>
+      <button type="button" class="btn ghost tc-ans" data-i="${i}" data-a="defect" onclick="tcAnswer(${i},'defect')" style="padding:6px 10px;font-size:12px">Defect</button></div>`).join('');
   tcTruckChanged();
+  setTimeout(() => { tcSig = sigPadInit('tc-sig'); }, 60);
+}
+let tcAnswers = {}, tcSafe = null, tcAcked = false, tcSig = null;
+function tcAnswer(i, a) { tcAnswers[window._shiftInfo.inspectionItems[i]] = a; if (!Object.values(tcAnswers).includes('defect')) tcSafe = null; tcRefresh(); }
+function tcAllOk() { for (const it of window._shiftInfo.inspectionItems) if (!tcAnswers[it]) tcAnswers[it] = 'ok'; tcRefresh(); }
+function tcSetSafe(v) { tcSafe = v; tcRefresh(); }
+function tcRefresh() {
+  const info = window._shiftInfo, items = info.inspectionItems;
+  document.querySelectorAll('.tc-ans').forEach(b => { const on = tcAnswers[items[Number(b.dataset.i)]] === b.dataset.a; b.style.background = on ? (b.dataset.a === 'ok' ? 'var(--G)' : 'var(--R)') : ''; b.style.color = on ? '#fff' : ''; b.style.borderColor = on ? 'transparent' : ''; b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+  const answered = items.filter(it => tcAnswers[it]).length, defects = items.filter(it => tcAnswers[it] === 'defect');
+  const blocking = defects.filter(it => (info.blockingInspectionItems || []).includes(it));
+  document.getElementById('tc-progress').textContent = `${answered} of ${items.length} answered` + (defects.length ? ` · defect: ${defects.join(', ')}` : '');
+  document.getElementById('tc-allok-btn').style.display = answered === items.length ? 'none' : '';
+  document.getElementById('tc-safe').style.display = defects.length && !blocking.length ? '' : 'none';
+  const oos = document.getElementById('tc-oos'); oos.style.display = blocking.length ? '' : 'none';
+  oos.textContent = blocking.length ? `${blocking.join(', ')}: this takes the truck out of service. Sending this holds it and tells the office — you stay on your current truck.` : '';
+  document.getElementById('tc-remarks').placeholder = defects.length ? 'Describe the defect (required)' : 'Remarks (optional)';
+  for (const [id, v] of [['tc-safe-yes', true], ['tc-safe-no', false]]) { const b = document.getElementById(id); const on = tcSafe === v; b.style.background = on ? (v ? 'var(--A)' : 'var(--R)') : ''; b.style.color = on ? '#fff' : ''; }
+  const t = info.trucks.find(x => x.id === document.getElementById('tc-truck').value);
+  document.getElementById('tc-insp-label').textContent = `Pre-trip inspection of ${t ? t.truckNum : 'the new truck'}`;
+  const known = (t && t.openDefects) || []; const box = document.getElementById('tc-known'); box.style.display = known.length ? '' : 'none';
+  if (known.length) box.innerHTML = `<b>${escapeHtml(t.truckNum)} has ${known.length === 1 ? 'an open defect report' : known.length + ' open defect reports'}:</b>` + known.map(k => `<div style="margin-top:4px">${escapeHtml(k.defects.join(', '))} — ${escapeHtml(k.remarks || '')} <span style="color:var(--txt3)">(${escapeHtml(k.driverName)}, ${escapeHtml(k.date)})</span></div>`).join('')
+    + (t.held ? `<div style="margin-top:6px;color:var(--R);font-weight:700">This truck is held out of service. Pick another.</div>` : `<label style="display:flex;align-items:center;gap:8px;margin-top:8px;text-transform:none;letter-spacing:0;font-weight:600;color:var(--txt)"><input type="checkbox" ${tcAcked ? 'checked' : ''} onchange="tcAcked=this.checked" style="width:20px;height:20px;margin:0"> I have seen ${known.length === 1 ? 'this report' : 'these reports'}</label>`);
 }
 function tcTruckChanged() {
   const info = window._shiftInfo; const t = info.trucks.find(x => x.id === document.getElementById('tc-truck').value);
   document.getElementById('tc-to').value = t && t.lastOdometer != null ? t.lastOdometer : '';
   document.getElementById('tc-to-hint').textContent = t && t.lastOdometer != null ? `${t.truckNum} last read ${t.lastOdometer.toLocaleString()}` : '';
+  tcAcked = false; if (document.querySelector('.tc-ans')) tcRefresh();
 }
 function closeTruckChange() { document.getElementById('truckchange-modal').style.display = 'none'; }
 async function submitTruckChange(acceptLower) {
   const s = window._shiftInfo && window._shiftInfo.shift; if (!s) return;
+  const info = window._shiftInfo, items = info.inspectionItems;
+  const unanswered = items.filter(it => !tcAnswers[it]);
+  if (unanswered.length) return toast(`Inspect the new truck — ${unanswered.length} item${unanswered.length === 1 ? '' : 's'} not answered`, 'error');
+  const defects = items.filter(it => tcAnswers[it] === 'defect'), blocking = defects.filter(it => (info.blockingInspectionItems || []).includes(it));
+  const remarks = document.getElementById('tc-remarks').value.trim();
+  if (defects.length && remarks.length < 3) return toast('Describe the defect in the remarks', 'error');
+  if (defects.length && !blocking.length && tcSafe === null) return toast('Say whether the truck is safe to drive today', 'error');
+  const nt = info.trucks.find(x => x.id === document.getElementById('tc-truck').value); const known = (nt && nt.openDefects) || [];
+  if (known.length && !tcAcked && !(nt && nt.held)) return toast('Confirm you have seen the open defect report', 'error');
+  if (!tcSig || !tcSig.hasInk()) return toast('Sign the inspection', 'error');
   const r = await api('POST', `/api/shifts/${s.id}/truck-change`, {
     fromOdometer: document.getElementById('tc-from').value, toTruckId: document.getElementById('tc-truck').value,
     toOdometer: document.getElementById('tc-to').value, toTrailerId: document.getElementById('tc-trailer').value || null, acceptLowerOdometer: !!acceptLower,
+    inspection: { answers: tcAnswers, remarks, ...(defects.length && !blocking.length ? { safeToOperate: tcSafe } : {}) }, signature: tcSig.dataUrl(), acknowledgedDefectReports: known.map(k => k.id),
   });
   if (r.ok) { closeTruckChange(); toast(`Now on ${r.shift.truckNum}`, 'success'); return renderDriver(); }
+  if (r.code === 'vehicle_not_safe' || r.code === 'vehicle_out_of_service' || r.code === 'vehicle_held') { alert(r.error); closeTruckChange(); return renderDriver(); }
   if (r.code === 'odometer_below_last' && confirm(r.error + '\n\nUse this reading anyway?')) return submitTruckChange(true);
   toast(r.error || 'Could not change truck', 'error');
 }
@@ -5266,6 +5382,7 @@ function shiftsPanel(shifts) {
       </div>
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
         <a class="btn ghost" style="font-size:12px" href="/api/daily-log/print?driverId=${encodeURIComponent(s.driverId)}&date=${encodeURIComponent(s.date)}" target="_blank">Daily Log Book${s.status === 'open' ? ' (day open)' : s.dayLog ? ' ✓ signed' : ' (unsigned)'}</a>
+        <a class="btn ghost" style="font-size:12px" href="/api/shifts/${encodeURIComponent(s.id)}/dvir" target="_blank">Inspection report</a>
         <a class="btn ghost" style="font-size:12px" href="/api/shifts/${encodeURIComponent(s.id)}/daily-log" target="_blank">Shift detail</a>
         <button class="btn ghost" style="font-size:12px" onclick="mgrAddFuel('${escapeAttr(s.id)}')">Add fuel for driver…</button>
         ${seg ? `<button class="btn ghost" style="font-size:12px" onclick="mgrCloseSegment('${escapeAttr(seg.id)}')">Close freight for driver…</button>` : ''}
@@ -6153,9 +6270,13 @@ function openCustomerMasterForm(existing) {
       <div class="field"><label>Notes</label><textarea id="cm-notes" placeholder="Optional internal notes (account contact, billing instructions, etc.)">${escapeHtml(c.notes || '')}</textarea></div>
       <div class="field"><label>Billing basis (per-ton pricing)</label>
         <select id="cm-basis">
-          <option value="planned" ${(c.billingBasis || 'planned') === 'planned' ? 'selected' : ''}>Planned — quantity-per-load rule (25 t per load)</option>
-          <option value="actual" ${c.billingBasis === 'actual' ? 'selected' : ''}>Actual — confirmed scale-ticket tons</option>
+          ${c.billingBasisSetAt || c.billingBasis === 'actual' || c.billingBasis === 'contract' ? '' : '<option value="" selected>Not set — choose (planned tons are assumed until you do)</option>'}
+          <option value="planned" ${c.billingBasisSetAt && (c.billingBasis || 'planned') === 'planned' ? 'selected' : ''}>Planned quantity — the per-load rule (25 t per load)</option>
+          <option value="actual" ${c.billingBasis === 'actual' ? 'selected' : ''}>Scale-ticket quantity — confirmed net tons on the tickets</option>
+          <option value="contract" ${c.billingBasis === 'contract' ? 'selected' : ''}>Other — defined by the contract (billed by hand)</option>
         </select>
+        <input id="cm-basis-note" placeholder="For a contract basis: what the contract bills on" value="${escapeHtml(c.billingBasisNote || '')}" style="margin-top:6px">
+        <div style="font-size:11px;color:var(--txt2);margin-top:4px">${c.billingBasisSetAt ? `Set by ${escapeHtml(c.billingBasisSetBy || '')} on ${new Date(c.billingBasisSetAt).toLocaleDateString()}.` : (c.id ? 'No one has set this yet.' : '')} The basis is frozen into each invoice batch; the packet shows planned and scale-ticket tons side by side.</div>
         <div style="font-size:11px;color:var(--txt3);margin-top:4px">"Actual" bills the net tons the driver confirmed from each ticket. A load with a delivered trip that has no ticket tons cannot be billed until it is corrected.</div></div>
       ${isEdit ? `<div class="field" style="flex-direction:row;gap:6px;align-items:center"><input type="checkbox" id="cm-active" ${c.active !== false ? 'checked' : ''} style="width:auto;margin:0"><label for="cm-active" style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--txt)">Active (uncheck to hide from PO dropdown without deleting)</label></div>` : ''}
     </div>
@@ -6180,7 +6301,7 @@ async function saveCustomerMaster(existingId) {
     phone:   v('cm-phone'),
     email:   v('cm-email'),
     notes:   v('cm-notes'),
-    billingBasis: v('cm-basis') || 'planned',
+    billingBasis: v('cm-basis') || undefined, billingBasisNote: v('cm-basis-note'),
   };
   const activeEl = document.getElementById('cm-active');
   if (activeEl) body.active = activeEl.checked;
@@ -6190,7 +6311,7 @@ async function saveCustomerMaster(existingId) {
     // edited the same customer since this form opened (its billing basis, a
     // phone number); untouched fields are not sent, so they are not reverted.
     const base = cmBase && cmBase.id === existingId ? cmBase : {};
-    const same = (k) => k === 'billingBasis' ? body[k] === (base[k] || 'planned') : k === 'active' ? body[k] === (base[k] !== false) : String(body[k] ?? '') === String(base[k] ?? '');
+    const same = (k) => k === 'billingBasis' ? (body[k] === undefined || (!!base.billingBasisSetAt && body[k] === (base[k] || 'planned'))) : k === 'active' ? body[k] === (base[k] !== false) : String(body[k] ?? '') === String(base[k] ?? '');
     for (const k of Object.keys(body)) if (same(k)) delete body[k];
     if (!Object.keys(body).length) { document.querySelector('.modal-bg[style*="z-index: 260"]')?.remove(); return toast('Nothing changed', ''); }
     d = await api('PUT', '/api/customers/' + existingId, body);
