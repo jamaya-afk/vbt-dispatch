@@ -633,10 +633,27 @@ function loadTons(l) {
 }
 // Billing basis is a per-customer choice. Default is planned (25 t rule);
 // "actual" bills the confirmed ticket tons instead. Nothing switches on its own.
-function customerBillingBasis(customerName) {
-  const lc = String(customerName || '').toLowerCase().trim();
+const BILLING_BASES = ['planned', 'actual', 'contract'];
+function customerBillingBasis(customerName) { return billingBasisOf({ customer: customerName }).basis; }
+// The billing basis of an order, and where it comes from — never assumed in
+// silence. Three bases for a per-ton price:
+//   planned  — the quantity-per-load rule (25 t per load by default)
+//   actual   — the net tons on the scale tickets of the delivered trips
+//   contract — whatever the contract defines; the app does not compute it
+// Source, in order: the PO's own basis (an override, with its reason) → the
+// customer's basis when a person set it → otherwise "planned", marked ASSUMED
+// (confirmed: false) so every screen and document that shows it says so.
+const BILLING_BASIS_WORDS = { planned: 'planned tons (per-load rule)', actual: 'scale-ticket tons', contract: 'contract-defined quantity' };
+function billingBasisOf(po) {
+  po = po || {};
+  if (BILLING_BASES.includes(po.billingBasis)) return { basis: po.billingBasis, source: 'po', confirmed: true, note: po.billingBasisNote || '', setBy: po.billingBasisSetBy || '', setAt: po.billingBasisSetAt || '' };
+  const lc = String(po.customer || '').toLowerCase().trim();
   const c = (store.customers || []).find(x => String(x.name || '').toLowerCase().trim() === lc);
-  return c && c.billingBasis === 'actual' ? 'actual' : 'planned';
+  const basis = c && BILLING_BASES.includes(c.billingBasis) ? c.billingBasis : 'planned';
+  // "planned" is also the value a customer record is born with; it counts as a
+  // decision only once a person has set or confirmed it.
+  const confirmed = !!(c && (c.billingBasisSetAt || basis !== 'planned'));
+  return { basis, source: confirmed ? 'customer' : 'assumed', confirmed, note: (c && c.billingBasisNote) || '', setBy: (c && c.billingBasisSetBy) || '', setAt: (c && c.billingBasisSetAt) || '' };
 }
 
 // Generic fallback materials list (for the "Other" vendor or legacy data)
@@ -1445,6 +1462,7 @@ function normalizeStore() {
   if (!Array.isArray(store.shifts)) store.shifts = [];
   if (!Array.isArray(store.defectReports)) store.defectReports = [];
   if (!Array.isArray(store.reviewAcks)) store.reviewAcks = [];
+  if (!store.issuedDocs || typeof store.issuedDocs !== 'object' || Array.isArray(store.issuedDocs)) store.issuedDocs = {};
   if (!Array.isArray(store.freightSegments)) store.freightSegments = [];
   store.trailers.forEach(t => { if (t.active === undefined) t.active = true; if (!t.status) t.status = 'available'; });
   store.trucks.forEach(t => {
@@ -1762,11 +1780,14 @@ function deliveredAwaitingSubmission(l, now = Date.now()) {
   const last = Math.max(...done.map(t => Date.parse((t.isoStamps || {}).completed || '') || NaN).filter(Number.isFinite), -Infinity);
   return Number.isFinite(last) && now - last < SHIFT_STALE_HOURS * 3600e3;
 }
+const PRELOAD_HOLD_HOURS = 96;
 function tripUnderWay(l, now = Date.now()) {
   const t = (l.trips || []).find(x => x.timestamps && x.timestamps.start && !x.timestamps.completed);
   const iso = t && t.isoStamps && t.isoStamps.start;
   const at = iso ? Date.parse(iso) : NaN;
-  return Number.isFinite(at) && now - at < SHIFT_STALE_HOURS * 3600e3;
+  // A pre-load (loaded for a later day, marked by the driver at End day) is
+  // still his to deliver after a night or a weekend.
+  return Number.isFinite(at) && now - at < (t.preload ? PRELOAD_HOLD_HOURS : SHIFT_STALE_HOURS) * 3600e3;
 }
 // Rates and billing state are office information; the driver payload never
 // carries them.
@@ -2136,6 +2157,7 @@ function revenueDetail(load) {
 function billingSummary(l) {
   const r = revenueDetail(l); const c = costDetail(l);
   return { amount: r.amount, unit: r.unit, rate: r.rate, basis: r.basis || 'planned', quantity: r.quantity, rateIsDefault: !!r.rateIsDefault, unconfigured: !!r.unconfigured, reason: r.reason || '',
+    ...(r.unit === 'ton' ? { basisSource: r.basisSource || 'assumed', basisConfirmed: r.basisConfirmed !== false && !!r.basisSource, plannedTons: r.plannedTons == null ? null : r.plannedTons, ticketTons: r.ticketTons == null ? null : r.ticketTons } : {}),
     cost: { amount: c.amount, unconfigured: !!c.unconfigured, reason: c.reason || '', estimated: (c.lines || []).some(ln => ln.isDefault && !ln.unconfigured), internal: (c.lines || []).length > 0 && (c.lines || []).every(ln => ln.internal) } };
 }
 function revenueDetailAt(load, eff) {
@@ -2189,8 +2211,17 @@ function revenueDetailAt(load, eff) {
   d.basis = 'planned';
   if (d.unit !== 'ton') return d;
   const po = findPoAnywhere(load.poId) || {};
-  if ((load.billingBasisFixed || customerBillingBasis(po.customer)) !== 'actual') return d;
+  // Frozen by a batch → the batch's basis; otherwise the order's, live.
+  const bb = load.billingBasisFixed ? { basis: load.billingBasisFixed, source: 'batch', confirmed: load.billingBasisConfirmed !== false, note: '' } : billingBasisOf(po);
   const tons = loadTons(load);
+  d.basisSource = bb.source; d.basisConfirmed = bb.confirmed; d.basisNote = bb.note || '';
+  // Both quantities, whichever one is billed, so the difference is never hidden.
+  d.plannedTons = d.quantity != null ? d.quantity : null; d.ticketTons = tons.actualTons;
+  if (bb.basis === 'contract') {
+    // Not computed: the app does not know the contract. Nothing is priced in silence.
+    return { ...d, basis: 'contract', amount: null, quantity: null, unconfigured: true, reason: `contract-defined billing basis${bb.note ? ` (${bb.note})` : ''} — the billed quantity is not computed here; bill it by hand (Mark Billed with the invoice reference)` };
+  }
+  if (bb.basis !== 'actual') return d;
   d.basis = 'actual';
   d.actualTons = tons.actualTons;
   d.ticketCount = tons.ticketsWithTons;
@@ -4527,6 +4558,28 @@ async function locationHandler(kind, req, res) {
 }
 app.put('/api/vendors/:id/location', reqMgr, (req, res) => locationHandler('vendor', req, res));
 app.put('/api/pos/:id/location',     reqMgr, (req, res) => locationHandler('po', req, res));
+// The order's own billing basis — an override of the customer's, with a reason.
+// '' removes the override. Refused once any load of the order is on a billing
+// batch: the batch froze the basis it priced on.
+app.put('/api/pos/:id/billing-basis', reqMgr, async (req, res) => {
+  const po = store.pos.find(p => p.id === req.params.id);
+  if (!po) return res.status(404).json({ error: 'PO not found' });
+  const b = req.body || {};
+  const basis = String(b.basis ?? '');
+  if (basis && !BILLING_BASES.includes(basis)) return res.status(400).json({ error: 'basis must be "planned", "actual", "contract" or "" (follow the customer)' });
+  const reason = String(b.reason || '').trim();
+  if (reason.length < 3) return res.status(400).json({ error: 'A reason is required to change an order\'s billing basis' });
+  const note = String(b.note || '').trim();
+  if (basis === 'contract' && note.length < 3) return res.status(400).json({ error: 'Say what the contract bills on (note)' });
+  const batched = store.loads.filter(l => l.poId === po.id && l.billingBatchId && !l.voided);
+  if (batched.length) return res.status(409).json({ error: `${batched.length} load${batched.length === 1 ? ' of this order is' : 's of this order are'} on a billing batch — the basis is frozen with the batch. Void the batch first.`, code: 'basis_frozen' });
+  const from = billingBasisOf(po);
+  if (basis) { po.billingBasis = basis; po.billingBasisNote = note; po.billingBasisSetAt = new Date().toISOString(); po.billingBasisSetBy = req.session.user.displayName || req.session.user.username; }
+  else { delete po.billingBasis; delete po.billingBasisNote; delete po.billingBasisSetAt; delete po.billingBasisSetBy; }
+  logAction(req.session.user, 'changed-po-billing-basis', po.id, { poNumber: po.poNumber, from: from.basis, fromSource: from.source, to: basis || '(follow the customer)', note, reason });
+  await saveData();
+  res.json({ success: true, billingBasis: billingBasisOf(po) });
+});
 
 // ── API: DELETE PO ──────────────────────────────────────────────────────────
 // Field evidence is never deleted. Anything a driver recorded on the road —
@@ -4937,10 +4990,36 @@ app.post('/api/loads/:id/trip-action', reqAuth, async (req, res) => {
 // breaks, truck changes, the pre-trip inspection with signature. Everything
 // the driver does between Start day and End day belongs to it. Daily miles
 // come from here and only here; nothing bills from a shift.
-const INSPECTION_ITEMS = [
-  'Brakes', 'Tires and wheels', 'Lights and reflectors', 'Steering', 'Horn', 'Mirrors',
-  'Windshield and wipers', 'Coupling / fifth wheel', 'Trailer and tarp', 'Fluid leaks', 'Emergency equipment',
+// The inspection checklist. Every item says why it is asked:
+//   required — a component the regulations list for the driver's inspection
+//              and written report (49 CFR 396.11(a)(1), 392.7; 13 CCR 1215):
+//              service brakes including trailer brake connections, parking
+//              brake, steering, lighting devices and reflectors, tires, horn,
+//              windshield wipers, mirrors, coupling devices, wheels and rims,
+//              emergency equipment.
+//   company  — on Valley Best's own Daily Log checklist, not on that list.
+//   reminder — neither; kept because the fleet asked for it.
+// `covers` is the regulation's (or the paper's) wording the item stands for.
+// The list was assembled from those sources; whether it is complete for this
+// fleet's vehicle classes is for the carrier's compliance adviser to confirm.
+const INSPECTION_CHECKLIST = [
+  { name: 'Brakes',                    basis: 'required', blocking: true,  covers: 'service brakes ("Brake Inspection" on the company checklist)' },
+  { name: 'Trailer brake connections', basis: 'required', blocking: true,  covers: 'trailer brake connections — air and electrical lines ("Connections" on the company checklist)' },
+  { name: 'Parking brake',             basis: 'required', blocking: true,  covers: 'parking brake' },
+  { name: 'Steering',                  basis: 'required', blocking: true,  covers: 'steering mechanism ("Steering System")' },
+  { name: 'Lights and reflectors',     basis: 'required', blocking: false, covers: 'lighting devices and reflectors' },
+  { name: 'Tires and wheels',          basis: 'required', blocking: true,  covers: 'tires; wheels and rims' },
+  { name: 'Horn',                      basis: 'required', blocking: false, covers: 'horn' },
+  { name: 'Windshield and wipers',     basis: 'required', blocking: false, covers: 'windshield wipers' },
+  { name: 'Mirrors',                   basis: 'required', blocking: false, covers: 'rear-vision mirrors' },
+  { name: 'Coupling / fifth wheel',    basis: 'required', blocking: true,  covers: 'coupling devices' },
+  { name: 'Emergency equipment',       basis: 'required', blocking: false, covers: 'emergency equipment — fire extinguisher, warning triangles ("Fire Extinguisher")' },
+  { name: 'Oil and water',             basis: 'company',  blocking: false, covers: 'engine oil and coolant levels ("Oil & Water")' },
+  { name: 'Insurance and registration', basis: 'company', blocking: false, covers: 'proof of insurance and registration in the truck' },
+  { name: 'Fluid leaks',               basis: 'reminder', blocking: false, covers: 'visible leaks under the truck' },
+  { name: 'Trailer and tarp',          basis: 'reminder', blocking: false, covers: 'trailer body, gates and tarp' },
 ];
+const INSPECTION_ITEMS = INSPECTION_CHECKLIST.map(i => i.name);
 // ── DVIR — the driver's answers, the defects, the clearance ──────────────────
 // The inspection is the driver's own statement, item by item. The app never
 // answers for him: every item must arrive as 'ok' or 'defect'; nothing is
@@ -4963,7 +5042,7 @@ const INSPECTION_ITEMS = [
 // a truck automatically — not time, not a later satisfactory inspection. The
 // inspection as the driver made it is never edited; every later step (closed,
 // reopened, closed again) is appended to the report's history.
-const BLOCKING_INSPECTION_ITEMS = ['Brakes', 'Tires and wheels', 'Steering', 'Coupling / fifth wheel'];
+const BLOCKING_INSPECTION_ITEMS = INSPECTION_CHECKLIST.filter(i => i.blocking).map(i => i.name);
 function readInspection(insp) {
   insp = insp || {};
   const answers = insp.answers && typeof insp.answers === 'object' && !Array.isArray(insp.answers) ? insp.answers : null;
@@ -5266,6 +5345,7 @@ app.post('/api/freight-segments/:id/close', reqAuth, async (req, res) => {
   const r = closeSegment(seg, { odometer: req.body?.odometer, by: u, reason: u.role === 'driver' ? 'driver' : reason, forced: u.role !== 'driver' });
   if (r.error) return res.status(400).json({ error: r.error, code: r.code });
   logAction(u, 'closed-freight-segment', seg.id, { customer: seg.customer, odStart: seg.odStart, odEnd: seg.odEnd, billableMiles: seg.odEnd - seg.odStart, reason: seg.closeReason, forced: u.role !== 'driver' });
+  issueFreightBillIfLocked(seg, u, 'freight closed with every load approved');
   await saveData();
   res.json({ success: true, segment: segmentPublic(seg) });
 });
@@ -5315,6 +5395,7 @@ app.put('/api/freight-segments/:id', reqMgr, async (req, res) => {
   const reviewed = !!seg.needsReview;
   if (reviewed) { seg.reviewedAt = new Date().toISOString(); seg.reviewedBy = req.session.user.username; seg.needsReview = null; }
   logAction(req.session.user, 'edited-freight-segment', seg.id, { customer: seg.customer, reason, after: next, reviewed });
+  issueFreightBillIfLocked(seg, req.session.user, reviewed ? 'reviewed and confirmed' : 'edited');
   await saveData();
   res.json({ success: true, segment: segmentPublic(seg) });
 });
@@ -5354,7 +5435,7 @@ function loadPaperworkChecks(l) {
 // The delivery ticket and proof of delivery of one load: what was hauled, the
 // trips with their scale tickets, the customer's signature, the images. No
 // prices — it is the document a driver or a customer may hold.
-function deliveryTicketBody(l) {
+function deliveryTicketLive(l) {
   const po = findPoAnywhere(l.poId) || {};
   const truck = getTruckForLoad(l), trailer = getTrailerForLoad(l);
   const dr = deliveredRecord(l), tons = loadTons(l), checks = loadPaperworkChecks(l);
@@ -5381,7 +5462,7 @@ function deliveryTicketBody(l) {
   <div class="foot">DT-${esc(l.id)} · record version ${version} · one delivery ticket per load; a reprint is this same document. Generated from the dispatch record — nothing on it was typed for the document.</div>`;
   return { body, final, checks, version };
 }
-function freightBillBody(seg) {
+function freightBillLive(seg) {
   const p = segmentPublic(seg);
   const docNo = 'FB-' + seg.id;
   const trips = segmentTrips(seg);
@@ -5424,12 +5505,74 @@ function freightBillBody(seg) {
   const final = p.locked;
   return { body: body + `<div class="foot">${esc(docNo)} · record version ${version} · one Freight Bill per freight; a reprint is this same document.</div>`, final, locked: p.locked, exceptions, loads, version, docNo };
 }
+// ── ISSUED DOCUMENTS ─────────────────────────────────────────────────────────
+// A document is ISSUED when its record is approved (a delivery ticket) or
+// locked (a Freight Bill). At that moment the page is kept, word for word,
+// with who issued it and when. From then on:
+//   · opening the document shows the record as it reads now — which is the
+//     issued page for as long as nothing under it has changed;
+//   · if anything it prints HAS changed (a customer renamed, a jobsite or a
+//     yard edited, a load voided), the ISSUED page is what is shown, with a
+//     notice that the record has moved on. It is never rewritten in silence.
+//     ?current=1 shows the record as it reads today, marked as such;
+//   · a new issue happens only through the record's own audited path (void →
+//     restore → approve again), and every issue is kept in the history.
+// Images are not copied into the snapshot: they are referenced by a
+// fingerprint and read back from the record, where they cannot be changed
+// once the load is locked.
+const sha16 = (x) => crypto.createHash('sha256').update(String(x)).digest('hex').slice(0, 16);
+function freezeHtml(html) { return String(html).replace(/src="(data:image\/[^"]+)"/g, (m, d) => `src="vbtimg:${sha16(d)}"`); }
+function thawHtml(html, sources) {
+  const map = new Map((sources || []).filter(Boolean).map(d => [sha16(d), d]));
+  return String(html).replace(/src="vbtimg:([0-9a-f]{16})"/g, (m, k) => map.has(k) ? `src="${map.get(k)}"` : 'src="" alt="image no longer on record"');
+}
+function issuedList(key) { store.issuedDocs = store.issuedDocs || {}; return store.issuedDocs[key] || []; }
+function issueDocument(key, body, user, why) {
+  const html = freezeHtml(body); const hash = sha16(html);
+  store.issuedDocs = store.issuedDocs || {};
+  const holder = { issuedDocs: (store.issuedDocs[key] = store.issuedDocs[key] || []) };
+  const last = holder.issuedDocs[holder.issuedDocs.length - 1];
+  if (last && last.hash === hash) return last;
+  const rec = { at: new Date().toISOString(), by: (user && (user.displayName || user.username)) || 'system', why, hash, html };
+  holder.issuedDocs.push(rec);
+  if (holder.issuedDocs.length > 6) holder.issuedDocs.splice(1, holder.issuedDocs.length - 6);   // the first issue and the latest five
+  return rec;
+}
+const whenWords = (iso) => new Date(iso).toLocaleString('en-US', { timeZone: OPERATING_TZ });
+function issuedView(key, live, sources, { current, selfUrl, voidNote } = {}) {
+  const issues = issuedList(key);
+  const last = issues[issues.length - 1];
+  if (!last) return { ...live, issued: null };
+  const same = sha16(freezeHtml(live.body)) === last.hash;
+  const history = issues.length > 1 ? `<div class="foot">Issue history: ${issues.map((x, i) => `${i + 1}. ${esc(whenWords(x.at))} by ${esc(x.by)} (${esc(x.why)})`).join(' · ')}</div>` : '';
+  const stamp = `<div class="foot">Issued ${esc(whenWords(last.at))} by ${esc(last.by)} (${esc(last.why)}) · issue ${issues.length} · fingerprint ${last.hash}</div>`;
+  if (same) return { ...live, body: live.body + stamp + history, issued: { ...last, html: undefined }, changedSinceIssue: false };
+  const notice = (text, link, label) => `<div class="block" style="border-color:#c00;background:#fff6f6"><b>${text}</b>${voidNote ? ' ' + esc(voidNote) : ''} <a href="${esc(link)}">${label}</a></div>`;
+  if (current) return { ...live, final: false, body: notice(`Current record — NOT the issued document. The record has changed since this was issued on ${esc(whenWords(last.at))}.`, selfUrl, 'Show the document as issued') + live.body + history, issued: { ...last, html: undefined }, changedSinceIssue: true };
+  return { ...live, final: true, body: notice(`This is the document as issued on ${esc(whenWords(last.at))} by ${esc(last.by)}. The underlying record has changed since then; this document was not rewritten.`, selfUrl + '?current=1', 'Show the record as it reads now') + thawHtml(last.html, sources) + stamp + history, issued: { ...last, html: undefined }, changedSinceIssue: true };
+}
+function loadImageSources(l) { return [l.pod && l.pod.signature, l.ticketImage, ...(l.trips || []).map(t => t.ticket && t.ticket.photo)]; }
+function deliveryTicketBody(l, opts = {}) {
+  return issuedView('load:' + l.id, deliveryTicketLive(l), loadImageSources(l), { current: opts.current, selfUrl: `/api/loads/${encodeURIComponent(l.id)}/delivery-ticket`, voidNote: l.voided ? `This load has since been VOIDED${l.voidReason ? ` (${l.voidReason})` : ''}.` : '' });
+}
+function freightBillBody(seg, opts = {}) {
+  const live = freightBillLive(seg);
+  const sh = (store.shifts || []).find(x => x.id === seg.shiftId);
+  return issuedView('freight:' + seg.id, live, [...live.loads.flatMap(loadImageSources), sh && sh.dayLog && sh.dayLog.signature], { current: opts.current, selfUrl: `/api/freight-segments/${encodeURIComponent(seg.id)}/freight-bill` });
+}
+// Issue what has just become final. Called where a record is approved or a
+// freight locks; issuing twice in a row with nothing changed adds nothing.
+function issueDocsForLoad(l, user, why) {
+  if (l.approvalStatus === 'approved' && !l.voided) issueDocument('load:' + l.id, deliveryTicketLive(l).body, user, why);
+  for (const seg of (store.freightSegments || []).filter(x => (x.loadIds || []).includes(l.id))) issueFreightBillIfLocked(seg, user, why);
+}
+function issueFreightBillIfLocked(seg, user, why) { if (segmentLocked(seg)) issueDocument('freight:' + seg.id, freightBillLive(seg).body, user, why); }
 function canSeeLoadDocs(u, l) { return u.role !== 'driver' || l.truckId === u.truckId || (l.trips || []).some(t => t.driverId === u.truckId); }
 app.get('/api/freight-segments/:id/freight-bill', reqAuth, (req, res) => {
   const seg = segmentById(req.params.id);
   if (!seg) return res.status(404).send('Freight segment not found');
   if (req.session.user.role === 'driver' && seg.driverId !== req.session.user.truckId) return res.status(403).send('Not your freight');
-  const fb = freightBillBody(seg);
+  const fb = freightBillBody(seg, { current: req.query.current === '1' });
   res.type('html').send(printPage(`Freight Bill ${seg.date} ${seg.customer}`, fb.body, { draft: !fb.final }));
 });
 // The packet: the Freight Bill, then each load's delivery ticket with its
@@ -5440,14 +5583,14 @@ app.get('/api/freight-segments/:id/packet', reqAuth, (req, res) => {
   if (!seg) return res.status(404).send('Freight segment not found');
   if (req.session.user.role === 'driver' && seg.driverId !== req.session.user.truckId) return res.status(403).send('Not your freight');
   const fb = freightBillBody(seg);
-  const tickets = fb.loads.map(deliveryTicketBody);
+  const tickets = fb.loads.map(l => deliveryTicketBody(l));
   res.type('html').send(printPage(`Packet ${seg.date} ${seg.customer}`, [fb.body, ...tickets.map(t => t.body)].join(PAGE_BREAK), { draft: !(fb.final && tickets.every(t => t.final)) }));
 });
 app.get('/api/loads/:id/delivery-ticket', reqAuth, (req, res) => {
   const l = findLoadAnywhere(req.params.id);
   if (!l) return res.status(404).send('Load not found');
   if (!canSeeLoadDocs(req.session.user, l)) return res.status(403).send('Not your load');
-  const t = deliveryTicketBody(l);
+  const t = deliveryTicketBody(l, { current: req.query.current === '1' });
   res.type('html').send(printPage(`Delivery Ticket ${l.id}`, t.body, { draft: !t.final }));
 });
 // The invoice's supporting packet: the batch as it was frozen (lines and
@@ -5458,7 +5601,7 @@ app.get('/api/billing-batches/:id/packet', reqMgr, (req, res) => {
   if (!b) return res.status(404).send('Billing batch not found');
   const loads = (b.loadIds || []).map(findLoadAnywhere).filter(Boolean);
   const missing = (b.loadIds || []).filter(id => !findLoadAnywhere(id));
-  const tickets = loads.map(deliveryTicketBody);
+  const tickets = loads.map(l => deliveryTicketBody(l));
   const kv = (k, v) => `<div><div class="k">${esc(k)}</div><div class="v">${esc(v == null || v === '' ? '—' : v)}</div></div>`;
   const usd = n => n == null ? '—' : '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const sent = b.syncStatus === 'sent_to_quickbooks';
@@ -5468,18 +5611,21 @@ app.get('/api/billing-batches/:id/packet', reqMgr, (req, res) => {
   // customer's billing basis is "actual". Either way the packet says which, and
   // shows the scale-ticket tons beside the billed tons so the difference is seen.
   const basisWords = li => MEASURED_UNITS[li.unit] ? 'freight ' + MEASURED_UNITS[li.unit] : li.unit === 'ton' ? (li.basis === 'actual' ? 'scale-ticket tons' : 'planned tons (per-load rule)') : 'loads delivered';
+  const fb = b.billingBasis || null;   // frozen with the batch (absent on batches made before this was recorded)
+  const basisSource = !fb ? '' : fb.source === 'po' ? `set on this order${fb.setBy ? ' by ' + fb.setBy : ''}${fb.note ? ' — ' + fb.note : ''}` : fb.source === 'customer' ? `set on the customer record${fb.setBy ? ' by ' + fb.setBy : ''}` : 'NOT CONFIRMED — no one has set a billing basis for this customer; planned tons were assumed';
   const billedTons = (b.lineItems || []).filter(li => li.unit === 'ton').reduce((n, li) => n + (Number(li.tons) || 0), 0);
   const ticketTons = r2(loads.reduce((n, l) => n + (loadTons(l).actualTons || 0), 0));
   const plannedLines = (b.lineItems || []).some(li => li.unit === 'ton' && li.basis !== 'actual');
   const tonNote = plannedLines && ticketTons > 0 && Math.abs(r2(billedTons) - ticketTons) >= 0.01
-    ? `<div class="block" style="border-color:#c60"><b>Billed ${r2(billedTons).toFixed(2)} tons; the scale tickets total ${ticketTons.toFixed(2)} tons</b> (${(r2(billedTons) - ticketTons > 0 ? '+' : '') + r2(r2(billedTons) - ticketTons).toFixed(2)}). This customer is billed on planned tons per load, not on ticket tons. That is the customer's billing basis, set on the customer record.</div>` : '';
+    ? `<div class="block" style="border-color:#c60"><b>Billed ${r2(billedTons).toFixed(2)} tons; the scale tickets total ${ticketTons.toFixed(2)} tons</b> (${(r2(billedTons) - ticketTons > 0 ? '+' : '') + r2(r2(billedTons) - ticketTons).toFixed(2)}). This invoice was priced on planned tons per load, not on ticket tons.${fb ? ' Basis: ' + esc(basisSource) + '.' : ''} The billed amount is the batch's frozen amount and is not changed by this difference.</div>`
+    : (fb && plannedLines && !fb.confirmed ? `<div class="block" style="border-color:#c60"><b>Billing basis: planned tons — ${esc(basisSource)}.</b></div>` : (fb && (b.lineItems || []).some(li => li.unit === 'ton') ? `<div class="sub2" style="margin:8px 0">Billing basis: ${esc(fb.words || fb.basis)} — ${esc(basisSource)}.</div>` : ''));
   const STATUS_WORDS = { ready_to_bill: 'ready to send', syncing: 'being sent now', failed: 'QuickBooks refused it', pending: 'not sent yet' };
   const cover = `<h1>Invoice packet <span style="font-size:13px;font-weight:600;color:#555">${esc(b.id)}</span></h1>
   <div class="sub"><span class="stamp ${sent ? 'final' : 'draft'}">${b.voided || b.syncStatus === 'voided' ? 'VOIDED' : sent ? `SENT — QuickBooks invoice ${esc(b.qbInvoiceNumber || b.qbDocNumber || b.qbInvoiceId || '')}` : b.syncStatus === 'unknown' ? 'QuickBooks result unknown — reconcile before relying on this packet' : 'NOT SENT — ' + esc(STATUS_WORDS[b.syncStatus] || b.syncStatus || 'not sent yet')}</span></div>
   <div class="grid">${kv('Customer', b.customer)}${kv('PO', b.poNumber)}${kv('Jobsite', [b.address, b.city].filter(Boolean).join(', '))}${kv('Deliveries', b.deliveryStart === b.deliveryEnd ? b.deliveryStart : `${b.deliveryStart} – ${b.deliveryEnd}`)}${kv('Loads', b.totalLoads)}${kv('Total', usd(b.totalAmount))}</div>
   <h2>Invoice lines (as frozen on the batch)</h2><table><tr><th>Description</th><th>Billed on</th><th class="r">Quantity</th><th class="r">Rate</th><th class="r">Amount</th></tr>${(b.lineItems || []).map(li => `<tr><td>${esc(li.description || li.material || '')}</td><td>${esc(basisWords(li))}</td><td class="r">${esc(qty(li))}</td><td class="r">${li.rate != null ? usd(li.rate) + (li.unit ? ' / ' + esc(li.unit) : '') : '—'}</td><td class="r">${usd(li.amount)}</td></tr>`).join('')}<tr class="tot"><td colspan="4">Total</td><td class="r">${usd(b.totalAmount)}</td></tr></table>
   ${tonNote}
-  <h2>Supporting documents</h2><table><tr><th>Load</th><th>Delivery ticket</th><th class="r">Delivered</th><th>Tickets</th><th>POD</th><th>Record</th></tr>${loads.map((l, i) => `<tr><td>${esc(l.id)}</td><td>DT-${esc(l.id)}</td><td class="r">${deliveredRecord(l).count}</td><td>${esc((l.trips || []).filter(tripIsCompleted).map(t => t.ticket && t.ticket.number).filter(Boolean).join(', ') || '—')}</td><td>${l.pod && l.pod.signedBy ? 'signed by ' + esc(l.pod.signedBy) : '<b>missing</b>'}</td><td>${tickets[i].final ? 'final' : '<b>' + esc(tickets[i].checks[0] || 'not final') + '</b>'}</td></tr>`).join('')}</table>
+  <h2>Supporting documents</h2><table><tr><th>Load</th><th>Delivery ticket</th><th class="r">Delivered</th><th>Tickets</th><th>POD</th><th>Record</th></tr>${loads.map((l, i) => `<tr><td>${esc(l.id)}</td><td>DT-${esc(l.id)}</td><td class="r">${deliveredRecord(l).count}</td><td>${esc((l.trips || []).filter(tripIsCompleted).map(t => t.ticket && t.ticket.number).filter(Boolean).join(', ') || '—')}</td><td>${l.pod && l.pod.signedBy ? 'signed by ' + esc(l.pod.signedBy) : '<b>missing</b>'}</td><td>${tickets[i].changedSinceIssue ? '<b>as issued ' + esc(whenWords(tickets[i].issued.at)) + ' — the record has changed since</b>' : tickets[i].final ? 'final' : '<b>' + esc(tickets[i].checks[0] || 'not final') + '</b>'}</td></tr>`).join('')}</table>
   ${missing.length ? `<div class="block" style="border-color:#c00"><b>${missing.length} load${missing.length === 1 ? '' : 's'} on this batch could not be found:</b> ${esc(missing.join(', '))}</div>` : ''}
   <div class="foot">Packet for batch ${esc(b.id)} · the amounts are the batch's frozen lines; the delivery tickets are read from the load records.</div>`;
   res.type('html').send(printPage(`Invoice packet ${b.id}`, [cover, ...tickets.map(t => t.body)].join(PAGE_BREAK), { draft: !!missing.length || !tickets.every(t => t.final) }));
@@ -5532,13 +5678,132 @@ app.get('/api/shifts/current', reqAuth, (req, res) => {
   const assignedTrailerId = assignedTruckId ? ((todayLoads.find(l => l.truckUnitId === assignedTruckId && l.trailerId) || {}).trailerId || null) : null;
   const usualTrailer = defaultTruckId ? trailers.find(t => t.defaultTruckId === defaultTruckId) : null;
   res.json({
-    shift: shiftPublic(shift), staleShift: shiftPublic(stale), inspectionItems: INSPECTION_ITEMS, blockingInspectionItems: BLOCKING_INSPECTION_ITEMS, trucks, trailers,
+    shift: shiftPublic(shift), staleShift: shiftPublic(stale), inspectionItems: INSPECTION_ITEMS, blockingInspectionItems: BLOCKING_INSPECTION_ITEMS, inspectionChecklist: INSPECTION_CHECKLIST, trucks, trailers,
+    vehiclesOperated: shift ? vehiclesOperated(shift) : [], loadedNotDelivered: shift ? loadedNotDelivered(driverId) : [],
     defaults: { truckId: defaultTruckId, trailerId: assignedTrailerId || (usualTrailer ? usualTrailer.id : null), assignedTruckId, usualTruckId },
     lastShift: (() => { const prev = (store.shifts || []).filter(s => s.driverId === driverId && s.status === 'closed').sort((a, b) => (b.endAt || '').localeCompare(a.endAt || ''))[0]; if (!prev) return null; const pd = shiftDerived(prev); return { id: prev.id, truckId: prev.truckId, trailerId: prev.trailerId, truckNum: prev.truckNum, trailerNum: prev.trailerNum, date: prev.date, endAt: prev.endAt, endOdometer: prev.endOdometer, dailyMiles: pd.dailyMiles, billableMiles: pd.billableMiles, closedBy: prev.closedBy, dayLog: dayLogSummary(prev.dayLog) }; })(),
     today: todayStr(),
   });
 });
 
+// The pre-trip inspection of ONE truck (with whatever trailer is attached),
+// made before the driver operates it: at Start day, and again for the
+// replacement truck at a truck change. Returns { respond } when the answer is a
+// refusal (nothing is to be changed by the caller; a hold may already have
+// been recorded and saved here), otherwise the inspection record to store.
+async function preTripInspection(b, { u, truck, trailer, driverName, odo, now, when }) {
+  const refuse = (status, body) => ({ respond: { status, body } });
+  const hold = truckHold(truck.id);
+  if (hold) return refuse(409, { error: HOLD_MSG(hold), code: 'vehicle_held', report: defectReportPublic(hold) });
+  const insp = readInspection(b.inspection);
+  if (insp.error) return refuse(400, { error: insp.error, code: insp.code, unanswered: insp.unanswered });
+  const { defects } = insp;
+  // An open defect another driver judged safe is shown to this driver and must be acknowledged by him.
+  const known = openDefectReports(truck.id);
+  const acked = new Set(Array.isArray(b.acknowledgedDefectReports) ? b.acknowledgedDefectReports.map(String) : []);
+  const unseen = known.filter(r => !acked.has(r.id));
+  if (unseen.length) return refuse(409, { error: `${truck.truckNum} has ${unseen.length === 1 ? 'an open defect report' : unseen.length + ' open defect reports'} the office has not closed: ${unseen.map(r => `${r.defects.join(', ')} (${r.driverName}, ${r.date})`).join('; ')}. Confirm you have seen ${unseen.length === 1 ? 'it' : 'them'}.`, code: 'open_defects', reports: unseen.map(defectReportPublic) });
+  const sig = await storeSignature(b.signature || b.signatureUrl, 'shift');
+  if (sig.error) return refuse(400, { error: sig.error });
+  if (!sig.url && !sig.inline) return refuse(400, { error: 'Sign the inspection' + (when.startsWith('Your day') ? ' to start your day' : ' of the truck you are changing to') });
+  const vehicle = { truckId: truck.id, truckNum: truck.truckNum, trailers: trailer ? [{ id: trailer.id, number: trailer.number }] : [] };
+  let report = null;
+  if (defects.length) {
+    report = newDefectReport({ source: 'pre-trip', truck, trailer, u, driverName, insp, odo, now, sig });
+    store.defectReports.push(report);
+  }
+  if (report && report.hold) {
+    // A blocking defect, or the driver's own "not safe": the truck stops here.
+    logAction(u, 'vehicle-held', report.id, { truck: truck.truckNum, defects, blocking: insp.blocking, holdReason: insp.holdReason, driverDeclaredSafe: insp.safeToOperate, remarks: insp.remarks });
+    await saveData();
+    const why = insp.holdReason === 'blocking-defect'
+      ? `${insp.blocking.join(', ')} ${insp.blocking.length === 1 ? 'is a defect that takes' : 'are defects that take'} the truck out of service${insp.safeToOperate === true ? ' — that is not the driver\'s call to waive' : ''}`
+      : 'you reported it not safe to drive';
+    return refuse(409, { error: `${truck.truckNum} is now held out of service and the office has been told: ${why}. ${when} — pick another truck, or wait for the clearance.`, code: insp.holdReason === 'blocking-defect' ? 'vehicle_out_of_service' : 'vehicle_not_safe', report: defectReportPublic(report) });
+  }
+  // The last end-of-day report on this truck, as it was put in front of this
+  // driver before he drove it (the regulations have him review it).
+  const last = lastVehicleReport(truck.id);
+  const record = { kind: 'pre-trip', ...vehicle, trailerId: trailer ? trailer.id : null, trailerNum: trailer ? trailer.number : '', odometer: odo,
+    items: INSPECTION_ITEMS, answers: insp.answers, satisfactory: insp.satisfactory, noDefect: insp.satisfactory, defects, remarks: insp.remarks, signatureUrl: sig.url, signature: sig.inline, at: now, by: driverName,
+    ...(report ? { safeToOperate: true, severity: 'minor', defectReportId: report.id } : {}),
+    ...(known.length ? { acknowledgedOpenDefects: known.map(r => ({ id: r.id, defects: r.defects, reportedBy: r.driverName, date: r.date })) } : {}),
+    ...(last ? { lastReportShown: last } : {}) };
+  return { insp, report, known, record };
+}
+function newDefectReport({ source, truck, trailer, u, driverName, insp, odo, now, sig }) {
+  return {
+    id: genId('DR', id => (store.defectReports || []).some(r => r.id === id)), status: 'open', date: todayStr(), at: now, source,
+    truckId: truck.id, truckNum: truck.truckNum, trailerId: trailer ? trailer.id : null, trailerNum: trailer ? trailer.number : '',
+    driverId: u.truckId, driverName, defects: insp.defects, blocking: insp.blocking, severity: insp.severity, remarks: insp.remarks,
+    // What the driver declared (null when a blocking defect made the question moot or he gave none).
+    safeToOperate: insp.safeToOperate, hold: insp.hold, holdReason: insp.holdReason, odometer: odo,
+    // The inspection or report as he made it, kept here and never edited.
+    inspection: { items: INSPECTION_ITEMS, answers: insp.answers || null, remarks: insp.remarks, at: now },
+    signatureUrl: sig.url, signature: sig.inline, shiftId: null, resolution: null,
+    history: [{ type: 'reported', at: now, by: driverName, source, defects: insp.defects, severity: insp.severity, hold: insp.hold, holdReason: insp.holdReason, driverDeclaredSafe: insp.safeToOperate }],
+  };
+}
+// Every power unit the driver operated in this day, in order, each with the
+// trailer(s) that were attached to it.
+function vehiclesOperated(s) {
+  const trailerOf = (id) => { const t = id ? (store.trailers || []).find(x => x.id === id) : null; return t ? { id: t.id, number: t.number } : (id ? { id, number: String(id) } : null); };
+  const changes = (s.events || []).filter(e => e.type === 'truck-change');
+  const out = [];
+  const add = (truckId, truckNum, trailerId) => {
+    let v = out.find(x => x.truckId === truckId);
+    if (!v) { v = { truckId, truckNum, trailers: [] }; out.push(v); }
+    const tr = trailerOf(trailerId); if (tr && !v.trailers.some(x => x.id === tr.id)) v.trailers.push(tr);
+  };
+  add(s.startTruckId || s.truckId, s.startTruckNum || s.truckNum, changes.length ? changes[0].fromTrailerId : s.trailerId);
+  for (const e of changes) add(e.toTruckId, e.toTruckNum, e.toTrailerId);
+  const legs = shiftLegs(s);
+  for (const v of out) { const mine = legs.filter(l => l.truckId === v.truckId); v.odometerStart = mine.length ? mine[0].from : null; v.odometerEnd = mine.length ? mine[mine.length - 1].to : null; }
+  return out;
+}
+const vehicleLabel = (v) => `${v.truckNum}${(v.trailers || []).length ? ' with trailer ' + v.trailers.map(t => t.number).join(', ') : ''}`;
+function lastVehicleReport(truckId) {
+  let best = null;
+  for (const s of (store.shifts || [])) for (const r of (s.vehicleReports || [])) if (r.truckId === truckId && (!best || String(r.signedAt) > String(best.signedAt))) best = { id: r.id, date: r.date, driverName: r.driverName, noDefect: r.noDefect, defects: r.defects, signedAt: r.signedAt };
+  return best;
+}
+// The end-of-day written report: one per vehicle operated, each an explicit
+// "no defects" or the defects found or reported during the day, signed once by
+// the driver. Validated in full before anything is stored.
+function readVehicleReports(s, b) {
+  const vehicles = vehiclesOperated(s);
+  const given = Array.isArray(b.vehicleReports) ? b.vehicleReports : null;
+  const out = [];
+  for (const v of vehicles) {
+    const g = given ? given.find(x => x && x.truckId === v.truckId) : (b.noDefectsAllVehicles === true ? { noDefects: true } : null);
+    if (!g) return { error: `Report on every vehicle you drove today — nothing was said about ${vehicleLabel(v)}. Say "no defects", or list what you found.`, code: 'vehicle_report_required', vehicles };
+    const defects = Array.isArray(g.defects) ? [...new Set(g.defects.map(x => String(x).trim()).filter(Boolean))] : [];
+    if (g.noDefects === true && defects.length) return { error: `${v.truckNum}: marked "no defects" and a defect is listed (${defects.join(', ')})`, code: 'vehicle_report_contradiction' };
+    if (g.noDefects !== true && !defects.length) return { error: `${v.truckNum}: say "no defects", or list the defect(s) found or reported today`, code: 'vehicle_report_required', vehicles };
+    const remarks = String(g.remarks || '').trim().slice(0, 1000);
+    const blocking = defects.filter(x => BLOCKING_INSPECTION_ITEMS.includes(x));
+    if (defects.length && remarks.length < 3) return { error: `${v.truckNum}: describe the defect (${defects.join(', ')})`, code: 'defect_remarks_required' };
+    if (defects.length && !blocking.length && typeof g.safeToOperate !== 'boolean') return { error: `${v.truckNum}: say whether it is safe to drive with this defect`, code: 'safe_to_operate_required' };
+    const declared = !defects.length || typeof g.safeToOperate !== 'boolean' ? null : g.safeToOperate;
+    out.push({ v, noDefect: !defects.length, defects, blocking, remarks, safeToOperate: declared,
+      severity: !defects.length ? null : blocking.length ? 'out-of-service' : 'minor', hold: defects.length > 0 && (blocking.length > 0 || declared === false),
+      holdReason: !defects.length ? null : blocking.length ? 'blocking-defect' : declared === false ? 'driver-declared-not-safe' : null });
+  }
+  return { reports: out };
+}
+// Trips loaded and not yet delivered on the driver's loads — what End day asks
+// about: "is this a pre-load for the next day?"
+function loadedNotDelivered(driverId) {
+  const out = [];
+  for (const l of store.loads) {
+    if (l.voided || l.truckId !== driverId) continue;
+    for (const t of (l.trips || [])) {
+      const st = t.isoStamps || {};
+      if (st.loadedAt && !st.arrivedJobsite && !tripIsCompleted(t)) { const po = findPoAnywhere(l.poId) || {}; out.push({ loadId: l.id, tripNum: t.tripNum, poNumber: po.poNumber || '', customer: po.customer || '', material: l.material || '', ticketNumber: t.ticket ? t.ticket.number || '' : '', preload: !!t.preload }); }
+    }
+  }
+  return out;
+}
 app.post('/api/shifts/start', reqAuth, async (req, res) => {
   const u = req.session.user;
   if (u.role !== 'driver') return res.status(403).json({ error: 'Drivers start their own day' });
@@ -5566,47 +5831,12 @@ app.post('/api/shifts/start', reqAuth, async (req, res) => {
   if (truck.mileage != null && odo < truck.mileage && !b.acceptLowerOdometer) {
     return res.status(400).json({ error: `${truck.truckNum} last read ${truck.mileage.toLocaleString()} — the starting odometer cannot be lower. Check the reading, or confirm it if the last one was wrong.`, code: 'odometer_below_last', lastOdometer: truck.mileage });
   }
-  // A held truck starts nobody's day; an open defect another driver judged
-  // safe is shown to this driver and must be acknowledged by him.
-  if (refuseHeldTruck(res, truck.id)) return;
-  const insp = readInspection(b.inspection);
-  if (insp.error) return res.status(400).json({ error: insp.error, code: insp.code, unanswered: insp.unanswered });
-  const { defects } = insp;
-  const known = openDefectReports(truck.id);
-  const acked = new Set(Array.isArray(b.acknowledgedDefectReports) ? b.acknowledgedDefectReports.map(String) : []);
-  const unseen = known.filter(r => !acked.has(r.id));
-  if (unseen.length) return res.status(409).json({ error: `${truck.truckNum} has ${unseen.length === 1 ? 'an open defect report' : unseen.length + ' open defect reports'} the office has not closed: ${unseen.map(r => `${r.defects.join(', ')} (${r.driverName}, ${r.date})`).join('; ')}. Confirm you have seen ${unseen.length === 1 ? 'it' : 'them'}.`, code: 'open_defects', reports: unseen.map(defectReportPublic) });
-  const sig = await storeSignature(b.signature || b.signatureUrl, 'shift');
-  if (sig.error) return res.status(400).json({ error: sig.error });
-  if (!sig.url && !sig.inline) return res.status(400).json({ error: 'Sign the inspection to start your day' });
   const now = new Date().toISOString();
   const d = rosterDriver(u.truckId);
   const driverName = (d && d.name) || u.displayName || u.username;
-  let report = null;
-  if (defects.length) {
-    report = {
-      id: genId('DR', id => (store.defectReports || []).some(r => r.id === id)), status: 'open', date: todayStr(), at: now,
-      truckId: truck.id, truckNum: truck.truckNum, trailerId: trailer ? trailer.id : null, trailerNum: trailer ? trailer.number : '',
-      driverId: u.truckId, driverName, defects, blocking: insp.blocking, severity: insp.severity, remarks: insp.remarks,
-      // What the driver declared (null when a blocking defect made the question moot or he gave none).
-      safeToOperate: insp.safeToOperate, hold: insp.hold, holdReason: insp.holdReason, odometer: odo,
-      // The inspection as he made it, kept with the report and never edited.
-      inspection: { items: INSPECTION_ITEMS, answers: insp.answers, remarks: insp.remarks, at: now },
-      signatureUrl: sig.url, signature: sig.inline, shiftId: null, resolution: null,
-      history: [{ type: 'reported', at: now, by: driverName, defects, severity: insp.severity, hold: insp.hold, holdReason: insp.holdReason, driverDeclaredSafe: insp.safeToOperate }],
-    };
-    store.defectReports.push(report);
-  }
-  if (report && report.hold) {
-    // A blocking defect, or the driver's own "not safe": the truck stops here.
-    // No day is opened on it, whatever else was declared.
-    logAction(u, 'vehicle-held', report.id, { truck: truck.truckNum, defects, blocking: insp.blocking, holdReason: insp.holdReason, driverDeclaredSafe: insp.safeToOperate, remarks: insp.remarks });
-    await saveData();
-    const why = insp.holdReason === 'blocking-defect'
-      ? `${insp.blocking.join(', ')} ${insp.blocking.length === 1 ? 'is a defect that takes' : 'are defects that take'} the truck out of service${insp.safeToOperate === true ? ' — that is not the driver\'s call to waive' : ''}`
-      : 'you reported it not safe to drive';
-    return res.status(409).json({ error: `${truck.truckNum} is now held out of service and the office has been told: ${why}. Your day was not started on it — pick another truck, or wait for the clearance.`, code: insp.holdReason === 'blocking-defect' ? 'vehicle_out_of_service' : 'vehicle_not_safe', report: defectReportPublic(report) });
-  }
+  const pre = await preTripInspection(b, { u, truck, trailer, driverName, odo, now, when: 'Your day was not started on it' });
+  if (pre.respond) return res.status(pre.respond.status).json(pre.respond.body);
+  const { insp, report, known } = pre; const { defects } = insp;
   const shift = {
     id: genId('SH', id => (store.shifts || []).some(s => s.id === id)), date: todayStr(),
     driverId: u.truckId, driverName,
@@ -5614,9 +5844,10 @@ app.post('/api/shifts/start', reqAuth, async (req, res) => {
     trailerId: trailer ? trailer.id : null, trailerNum: trailer ? trailer.number : '',
     startAt: now, startOdometer: odo, endAt: '', endOdometer: null,
     status: 'open', breaks: [], events: [],
-    inspection: { items: INSPECTION_ITEMS, answers: insp.answers, satisfactory: insp.satisfactory, defects, remarks: insp.remarks, signatureUrl: sig.url, signature: sig.inline, at: now,
-      ...(report ? { safeToOperate: true, severity: 'minor', defectReportId: report.id } : {}),
-      ...(known.length ? { acknowledgedOpenDefects: known.map(r => ({ id: r.id, defects: r.defects, reportedBy: r.driverName, date: r.date })) } : {}) },
+    inspection: pre.record,
+    // Marks a day recorded under the per-vehicle inspection rules: a pre-trip
+    // for every truck operated and a signed end-of-day report for each.
+    dvir: 1, inspections: [], vehicleReports: [],
     notes: '', closedBy: '', closedAt: '', closeReason: '',
   };
   if (report) report.shiftId = shift.id;
@@ -5626,6 +5857,81 @@ app.post('/api/shifts/start', reqAuth, async (req, res) => {
   logAction(u, 'started-shift', shift.id, { truck: truck.truckNum, trailer: shift.trailerNum, odometer: odo, satisfactory: insp.satisfactory, defects, ...(report ? { defectReportId: report.id, safeToOperate: true } : {}), ...(known.length ? { acknowledgedOpenDefects: known.map(r => r.id) } : {}) });
   await saveData();
   res.json({ success: true, shift: shiftPublic(shift) });
+});
+
+// ── DRIVER VEHICLE INSPECTION REPORTS — retrieval and print ──────────────────
+// One record per vehicle per driver's day, assembled from what was recorded
+// and never edited afterwards: the pre-trip inspection made before the truck
+// was driven (item by item), the signed end-of-day report (an explicit "no
+// defects", or the defects found or reported that day), and the repair and
+// clearance history of any defect. Kept with the dispatch data — nothing
+// prunes shifts or defect reports — so a report is retrievable for as long as
+// the data is (the applicable minimum the sources give is three months).
+function dvirRecords(shift) {
+  const pres = [shift.inspection, ...(shift.inspections || [])].filter(Boolean);
+  return vehiclesOperated(shift).map(v => {
+    const pre = pres.find(i => (i.truckId || shift.startTruckId || shift.truckId) === v.truckId) || null;
+    const eod = (shift.vehicleReports || []).find(r => r.truckId === v.truckId) || null;
+    const defects = (store.defectReports || []).filter(d => d.shiftId === shift.id && d.truckId === v.truckId);
+    return {
+      id: `DVIR-${shift.id}-${v.truckId}`, shiftId: shift.id, date: shift.date, driverId: shift.driverId, driverName: shift.driverName,
+      truckId: v.truckId, truckNum: v.truckNum, trailers: v.trailers, odometerStart: v.odometerStart, odometerEnd: v.odometerEnd,
+      preTrip: pre ? { at: pre.at, items: pre.items || INSPECTION_ITEMS, answers: pre.answers || null, noDefect: typeof pre.satisfactory === 'boolean' ? pre.satisfactory : null, defects: pre.defects || [], remarks: pre.remarks || '', signed: !!(pre.signatureUrl || pre.signature),
+        acknowledgedOpenDefects: pre.acknowledgedOpenDefects || [], lastReportShown: pre.lastReportShown || null } : null,
+      endOfDay: eod ? { id: eod.id, signedAt: eod.signedAt, signedBy: eod.signedBy, noDefect: eod.noDefect, defects: eod.defects, remarks: eod.remarks, reportedEarlier: eod.reportedEarlier || [], signed: !!(eod.signatureUrl || eod.signature) } : null,
+      defectReports: defects.map(defectReportPublic),
+      // What is missing is said, never filled in.
+      gaps: [!pre ? 'no pre-trip inspection is recorded for this vehicle' : (!pre.answers ? 'the pre-trip inspection has no item-by-item answers (recorded before they were required)' : ''),
+             shift.status !== 'closed' ? 'the day is still open — no end-of-day report yet' : (!eod ? 'no end-of-day vehicle report was made' : '')].filter(Boolean),
+    };
+  });
+}
+app.get('/api/dvir', reqMgr, (req, res) => {
+  const q = req.query;
+  const rows = (store.shifts || []).filter(sh => (!q.from || sh.date >= q.from) && (!q.to || sh.date <= q.to) && (!q.driverId || sh.driverId === q.driverId))
+    .flatMap(dvirRecords).filter(r => !q.truckId || r.truckId === q.truckId)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(a.truckNum).localeCompare(String(b.truckNum)));
+  const dates = (store.shifts || []).map(sh => sh.date).filter(Boolean).sort();
+  res.json({ reports: rows, count: rows.length, oldestOnRecord: dates[0] || null, retention: 'kept with the dispatch data; nothing prunes shifts, inspections or defect reports' });
+});
+app.get('/api/shifts/:id/dvir', reqAuth, (req, res) => {
+  const sh = (store.shifts || []).find(x => x.id === req.params.id);
+  if (!sh) return res.status(404).send('Shift not found');
+  if (!shiftOwnedBy(sh, req.session.user)) return res.status(403).send('Not your day');
+  const recs = dvirRecords(sh).filter(r => !req.query.truckId || r.truckId === req.query.truckId);
+  const basis = Object.fromEntries(INSPECTION_CHECKLIST.map(i => [i.name, i]));
+  const sigOf = (o) => o ? imgTag(o.signatureUrl, o.signature, 'driver signature') : '';
+  const pres = [sh.inspection, ...(sh.inspections || [])].filter(Boolean);
+  const pages = recs.map(r => {
+    const pre = pres.find(i => (i.truckId || sh.startTruckId || sh.truckId) === r.truckId) || null;
+    const eod = (sh.vehicleReports || []).find(q => q.truckId === r.truckId) || null;
+    const kv = (k, v) => `<div><div class="k">${esc(k)}</div><div class="v">${esc(v == null || v === '' ? '—' : v)}</div></div>`;
+    const items = r.preTrip && r.preTrip.answers ? r.preTrip.items.map(n => `<tr><td>${esc(n)}</td><td>${esc((basis[n] || {}).basis || '')}</td><td>${r.preTrip.answers[n] === 'ok' ? 'OK' : r.preTrip.answers[n] === 'defect' ? '<b>DEFECT</b>' : '—'}</td></tr>`).join('') : '';
+    const final = sh.status === 'closed' && !!eod && !!r.preTrip;
+    const body = `<h1>Driver's Vehicle Inspection Report <span style="font-size:13px;font-weight:600;color:#555">${esc(r.id)}</span></h1>
+    <div class="sub">Valley Best Trucking · ${esc(fmtLogDate(sh.date))} · <span class="stamp ${final ? 'final' : 'draft'}">${final ? 'SIGNED — end-of-day report on file' : 'INCOMPLETE — ' + esc(r.gaps.join('; '))}</span></div>
+    <div class="grid">${kv('Driver', sh.driverName)}${kv('Truck / tractor', r.truckNum)}${kv('Trailer(s)', r.trailers.length ? r.trailers.map(t => t.number).join(', ') : 'none attached')}${kv('Odometer', `${r.odometerStart == null ? '—' : Number(r.odometerStart).toLocaleString()} – ${r.odometerEnd == null ? 'open' : Number(r.odometerEnd).toLocaleString()}`)}</div>
+    <h2>Pre-trip inspection — before the vehicle was operated</h2>
+    ${r.preTrip ? `<div class="sub2">Inspected ${esc(fmtClock(r.preTrip.at))} · ${r.preTrip.noDefect ? '<b>No defect found</b> — every item marked OK by the driver' : `<b>Defects: ${esc(r.preTrip.defects.join(', '))}</b> — ${esc(r.preTrip.remarks)}`}</div>
+      ${items ? `<table><tr><th>Item</th><th>Asked because</th><th>Driver's answer</th></tr>${items}</table>` : '<div class="block">Recorded before item-by-item answers were required: the driver marked the vehicle ' + (r.preTrip.noDefect ? 'satisfactory' : 'not satisfactory') + '.</div>'}
+      ${r.preTrip.lastReportShown ? `<div class="sub2" style="margin-top:6px">Last report on this vehicle, shown to the driver before he drove it: ${esc(r.preTrip.lastReportShown.date)} by ${esc(r.preTrip.lastReportShown.driverName)} — ${r.preTrip.lastReportShown.noDefect ? 'no defects' : esc((r.preTrip.lastReportShown.defects || []).join(', ') || 'defects reported that day')}.</div>` : ''}
+      ${r.preTrip.acknowledgedOpenDefects.length ? `<div class="sub2">Open defect reports the driver acknowledged: ${esc(r.preTrip.acknowledgedOpenDefects.map(a => `${a.defects.join(', ')} (${a.reportedBy}, ${a.date})`).join('; '))}.</div>` : ''}
+      <div class="block" style="max-width:340px;page-break-inside:avoid"><div class="k">Driver's signature — pre-trip</div>${sigOf(pre) || '<i>not on record</i>'}</div>` : '<div class="block" style="border-color:#c00"><b>No pre-trip inspection is recorded for this vehicle.</b></div>'}
+    <h2>End-of-day report — at the completion of the day's work</h2>
+    ${eod ? `<div class="block" style="page-break-inside:avoid"><b>${eod.noDefect ? 'No defect or deficiency was found by or reported to the driver today.' : 'Defects found or reported today:'}</b>
+        ${eod.defects.length ? `<div>At the end of the day: ${esc(eod.defects.join(', '))} — ${esc(eod.remarks)}</div>` : ''}
+        ${(eod.reportedEarlier || []).map(e => `<div>Reported at the ${esc(e.source)}: ${esc(e.defects.join(', '))} — ${esc(e.remarks || '')} (report ${esc(e.id)})</div>`).join('')}
+        <div class="sub2" style="margin-top:6px">${esc(eod.signedBy)} · signed ${esc(new Date(eod.signedAt).toLocaleString('en-US', { timeZone: OPERATING_TZ }))} (server time)</div>${sigOf(eod) || ''}</div>`
+      : `<div class="block" style="border-color:#c00"><b>${sh.status === 'closed' ? 'No end-of-day vehicle report was made for this vehicle' + (sh.closeReason && sh.closeReason !== 'driver' ? ` (the day was closed by the office: ${esc(sh.closeReason)})` : '') + '.' : 'The day is still open.'}</b> Nothing is filled in for the driver.</div>`}
+    <h2>Defects — repair and clearance</h2>
+    ${r.defectReports.length ? r.defectReports.map(d => `<div class="block" style="page-break-inside:avoid"><b>${esc(d.id)} — ${esc(d.defects.join(', '))}</b> (${esc(d.severity || '')}${d.hold ? '; vehicle held out of service' : ''}) — “${esc(d.remarks)}”
+        <table>${(d.history || []).map(h => `<tr><td>${esc(new Date(h.at).toLocaleString('en-US', { timeZone: OPERATING_TZ }))}</td><td>${esc(h.type)}</td><td>${esc(h.by || '')}${h.role ? ' (' + esc(h.role) + ')' : ''}</td><td>${esc(h.type === 'cleared' ? `${DEFECT_DECISIONS[h.decision] || h.decision} — ${h.responsible}: ${h.repair}` : h.type === 'reopened' ? h.reason : h.type === 'reported' ? (h.hold ? 'vehicle held' : 'driver: safe to drive') : '')}</td></tr>`).join('')}</table>
+        ${d.status === 'open' ? '<b>Not yet corrected or certified.</b>' : ''}</div>`).join('') : '<div class="sub2">No defect was reported on this vehicle this day.</div>'}
+    <div class="foot">${esc(r.id)} · generated from the inspection and report records as the driver made them; they are not editable. This page is a record of what was captured — whether it satisfies the carrier's inspection-report obligations is for the carrier's compliance adviser to confirm.</div>`;
+    return { body, final };
+  });
+  if (!pages.length) return res.status(404).send('No vehicle on this day matches');
+  res.type('html').send(printPage(`Vehicle Inspection Report ${sh.date} ${sh.driverName}`, pages.map(x => x.body).join(PAGE_BREAK), { draft: !pages.every(x => x.final) }));
 });
 
 // Defect reports: the office's list, and the one way a report is closed.
@@ -5730,13 +6036,23 @@ app.post('/api/shifts/:id/truck-change', reqAuth, async (req, res) => {
     if (onTrailer) return res.status(409).json({ error: `Trailer ${trailer.number} is already on ${onTrailer.driverName}'s open day (${onTrailer.truckNum})`, code: 'trailer_in_use' });
   }
   const now = new Date().toISOString();
+  // The replacement truck's own pre-trip inspection, before he drives it. A
+  // day recorded before this rule (no `dvir` marker) changes trucks as it did.
+  let pre = null;
+  if (s.dvir) {
+    const effTrailer = b.toTrailerId !== undefined ? trailer : ((store.trailers || []).find(t => t.id === s.trailerId) || null);
+    pre = await preTripInspection(b, { u, truck: to, trailer: effTrailer, driverName: s.driverName, odo: toOdo, now, when: 'You are still on ' + s.truckNum });
+    if (pre.respond) return res.status(pre.respond.status).json(pre.respond.body);
+    if (pre.report) pre.report.shiftId = s.id;
+  }
   const closed = await closeOpenSegmentForShift(s, { odometer: fromOdo, by: u, reason: 'truck-change', at: now });
-  if (closed && closed.error) return res.status(400).json({ error: closed.error });
+  if (closed && closed.error) { if (pre && pre.report) store.defectReports = store.defectReports.filter(r => r !== pre.report); return res.status(400).json({ error: closed.error }); }
   const from = (store.trucks || []).find(t => t.id === s.truckId);
   if (from) from.mileage = fromOdo;
   to.mileage = toOdo;
   s.events.push({ type: 'truck-change', at: now, fromTruckId: s.truckId, fromTruckNum: s.truckNum, fromOdometer: fromOdo, toTruckId: to.id, toTruckNum: to.truckNum, toOdometer: toOdo,
                   fromTrailerId: s.trailerId, toTrailerId: b.toTrailerId === undefined ? s.trailerId : (trailer ? trailer.id : null), closedSegmentId: closed ? closed.id : null });
+  if (pre) (s.inspections = s.inspections || []).push(pre.record);
   s.truckId = to.id; s.truckNum = to.truckNum;
   if (b.toTrailerId !== undefined) { s.trailerId = trailer ? trailer.id : null; s.trailerNum = trailer ? trailer.number : ''; }
   logAction(u, 'changed-truck', s.id, { from: from ? from.truckNum : s.truckId, fromOdometer: fromOdo, to: to.truckNum, toOdometer: toOdo, closedSegmentId: closed ? closed.id : null });
@@ -5747,7 +6063,7 @@ app.post('/api/shifts/:id/truck-change', reqAuth, async (req, res) => {
 // End day. Never force-closes freight: an open segment answers 409 with its
 // details so the driver finishes the freight first. A manager may close with
 // a logged reason through /close.
-async function endShift(s, { odometer, by, reason, signature, forced }) {
+async function endShift(s, { odometer, by, reason, signature, forced, dryRun }) {
   const odo = parseOdometer(odometer);
   if (odo == null || Number.isNaN(odo)) return { error: 'Enter the ending odometer as a whole number' };
   const floor = currentOdometerFloor(s);
@@ -5759,6 +6075,7 @@ async function endShift(s, { odometer, by, reason, signature, forced }) {
   if (lastFreight && odo < lastFreight.odEnd) return { error: `The ${lastFreight.customer} freight ended at ${lastFreight.odEnd.toLocaleString()} — the day's ending odometer cannot be lower` };
   const openSeg = segmentsForShift(s).find(x => x.status === 'open');
   if (openSeg && !forced) return { error: `Freight segment still open — finish the ${openSeg.customer} freight (${openSeg.originName} → ${openSeg.destinationLabel}) before ending your day`, code: 'segment_open', segment: segmentPublic(openSeg), status: 409 };
+  if (dryRun) return { ok: true };
   const now = new Date().toISOString();
   if (openSeg && forced) {
     const closed = await closeOpenSegmentForShift(s, { odometer: odo, by, reason: 'end-of-day-manager', at: now });
@@ -5785,9 +6102,57 @@ app.post('/api/shifts/:id/end', reqAuth, async (req, res) => {
   if (!shiftOwnedBy(s, u)) return res.status(403).json({ error: 'Not your day' });
   if (staleForDriver(s, u)) return res.status(409).json({ error: STALE_MSG(s), code: 'stale_shift_open' });
   if (s.status !== 'open') return res.status(400).json({ error: 'This day is already closed' });
-  const r = await endShift(s, { odometer: req.body?.odometer, by: u, signature: req.body?.signature, forced: false });
+  const b = req.body || {};
+  // Everything is checked before anything is written: the odometer and the
+  // open freight (dry run), the report on every vehicle driven, the pre-loads,
+  // the signature.
+  const dry = await endShift(s, { odometer: b.odometer, by: u, forced: false, dryRun: true });
+  if (dry.error) return res.status(dry.status || 400).json({ error: dry.error, code: dry.code, segment: dry.segment });
+  let vr = null, sig = { url: '', inline: '' };
+  if (s.dvir) {
+    vr = readVehicleReports(s, b);
+    if (vr.error) return res.status(400).json({ error: vr.error, code: vr.code, vehicles: vr.vehicles });
+  }
+  const waiting = loadedNotDelivered(s.driverId);
+  const preloads = [];
+  for (const x of (Array.isArray(b.preloads) ? b.preloads : [])) {
+    const hit = waiting.find(w => w.loadId === String(x && x.loadId) && Number(w.tripNum) === Number(x && x.tripNum));
+    if (!hit) return res.status(400).json({ error: 'A pre-load is a trip that is loaded and not yet at the jobsite — that trip is not one', code: 'not_a_preload' });
+    preloads.push(hit);
+  }
+  if (s.dvir) {
+    sig = await storeSignature(b.signature || b.signatureUrl, 'shift');
+    if (sig.error) return res.status(400).json({ error: sig.error });
+    if (!sig.url && !sig.inline) return res.status(400).json({ error: 'Sign the end-of-day vehicle report', code: 'signature_required' });
+  }
+  const r = await endShift(s, { odometer: b.odometer, by: u, signature: s.dvir ? undefined : b.signature, forced: false });
   if (r.error) return res.status(r.status || 400).json({ error: r.error, code: r.code, segment: r.segment });
-  logAction(u, 'ended-shift', s.id, { odometer: s.endOdometer, dailyMiles: shiftDerived(s).dailyMiles });
+  if (vr) {
+    const vehicles = vehiclesOperated(s);
+    s.vehicleReports = vr.reports.map(x => {
+      const v = vehicles.find(y => y.truckId === x.v.truckId) || x.v;
+      let report = null;
+      if (x.defects.length) {
+        report = newDefectReport({ source: 'end-of-day', truck: { id: v.truckId, truckNum: v.truckNum }, trailer: v.trailers[0] || null, u, driverName: s.driverName,
+          insp: { defects: x.defects, blocking: x.blocking, severity: x.severity, remarks: x.remarks, safeToOperate: x.safeToOperate, hold: x.hold, holdReason: x.holdReason, answers: null }, odo: v.odometerEnd, now: s.endAt, sig });
+        report.shiftId = s.id; report.date = s.date;
+        store.defectReports.push(report);
+        if (report.hold) logAction(u, 'vehicle-held', report.id, { truck: v.truckNum, defects: x.defects, blocking: x.blocking, holdReason: x.holdReason, source: 'end-of-day', remarks: x.remarks });
+      }
+      // Defects reported on this vehicle earlier in the same day (its pre-trip) belong to the day's report too.
+      const earlier = (store.defectReports || []).filter(d => d.shiftId === s.id && d.truckId === v.truckId && d !== report).map(d => ({ id: d.id, source: d.source || 'pre-trip', defects: d.defects, remarks: d.remarks, status: d.status }));
+      return { id: genId('VR', id => (store.shifts || []).some(sh => (sh.vehicleReports || []).some(q => q.id === id))), kind: 'end-of-day', shiftId: s.id, date: s.date, driverId: s.driverId, driverName: s.driverName,
+        truckId: v.truckId, truckNum: v.truckNum, trailers: v.trailers, odometerStart: v.odometerStart, odometerEnd: v.odometerEnd,
+        // noDefect is the whole day's answer for this vehicle: nothing found at the end AND nothing reported earlier.
+        noDefect: x.noDefect && !earlier.length, defects: x.defects, remarks: x.remarks, safeToOperate: x.safeToOperate, severity: x.severity, hold: x.hold,
+        defectReportId: report ? report.id : null, reportedEarlier: earlier, signedAt: s.endAt, signedBy: s.driverName, signatureUrl: sig.url, signature: sig.inline };
+    });
+  }
+  for (const pl of preloads) {
+    const l = store.loads.find(x => x.id === pl.loadId); const t = l && (l.trips || []).find(x => Number(x.tripNum) === Number(pl.tripNum));
+    if (t && !t.preload) { t.preload = { at: s.endAt, by: s.driverName, shiftId: s.id, date: s.date }; logAction(u, 'marked-preload', l.id, { tripNum: t.tripNum, ticket: t.ticket ? t.ticket.number : '', date: s.date }); }
+  }
+  logAction(u, 'ended-shift', s.id, { odometer: s.endOdometer, dailyMiles: shiftDerived(s).dailyMiles, ...(vr ? { vehicleReports: s.vehicleReports.map(q => ({ truck: q.truckNum, noDefect: q.noDefect, defects: q.defects })) } : {}), ...(preloads.length ? { preloads: preloads.map(q => q.loadId) } : {}) });
   await saveData();
   res.json({ success: true, shift: shiftPublic(s) });
 });
@@ -5913,6 +6278,14 @@ function tripsForDriverDay(driverId, date) {
       const owner = tripDayOwner(driverId, t);
       if (!owner || owner.date !== date) continue;
       out.push({ load: l, trip: t, owner });
+    }
+    // A pre-load delivered on a later day: its DELIVERY belongs to the day it
+    // was delivered (the day it was loaded keeps it as a pre-load, uncounted).
+    for (const t of (l.trips || [])) {
+      if (!t.preload || !tripIsCompleted(t) || (t.driverId || l.truckId) !== driverId) continue;
+      const done = dateOfIso(t.isoStamps && t.isoStamps.completed);
+      const owner = tripDayOwner(driverId, t);
+      if (done === date && owner && owner.date !== date) out.push({ load: l, trip: t, owner: { date, how: 'preload-delivery', shiftId: null }, preloadDelivery: true, loadedOn: owner.date });   // the driver's day that loaded it
     }
   }
   return out.sort((a, b) => String(a.trip.isoStamps.start).localeCompare(String(b.trip.isoStamps.start)));
@@ -6050,9 +6423,23 @@ function dailyLogContent(driverId, date) {
   const billableMiles = closedSegs.reduce((n, x) => n + x.billableMiles, 0);
   const miles = { rows: mileRows, legs, milesToday, billableMiles: first ? billableMiles : null, nonBillableMiles: milesToday == null ? null : Math.max(0, milesToday - billableMiles) };
   // One row per trip. Loads delivered = completed trips only.
-  const tripRows = trips.map(({ load: l, trip: t, owner }) => {
+  const tripRows = trips.map(({ load: l, trip: t, owner, preloadDelivery, loadedOn }) => {
     const po = findPoAnywhere(l.poId) || {};
     const planned = resolvePickupYard(l, po, null);
+    // On the day it was loaded, a pre-load is a pre-load — whatever happened to
+    // it afterwards — so that day's log never changes when it is delivered.
+    const preloadDay = !!t.preload && !preloadDelivery && !(tripIsCompleted(t) && dateOfIso(t.isoStamps && t.isoStamps.completed) === owner.date);
+    if (preloadDay) {
+      const st0 = t.isoStamps || {};
+      return {
+        loadId: l.id, tripNum: t.tripNum, poId: l.poId || '', poNumber: po.poNumber || '', customer: po.customer || l.customer || '', material: l.material || '',
+        startLocation: t.actualYardName || `${planned.name} (planned)`, startLocationSource: t.actualYardName ? 'actual' : 'planned',
+        destination: destinationLabelOf(po), truckNum: t.truckNum || '', segmentId: t.freightSegmentId || '',
+        ticketNumber: t.ticket ? t.ticket.number || '' : '', ticketSource: t.ticket ? t.ticket.source || '' : '', netTons: t.ticket && t.ticket.netTons != null ? Number(t.ticket.netTons) : null,
+        startAt: st0.start || '', arrivedPickupAt: st0.arrivedPickup || '', loadedAt: st0.loadedAt || '', arrivedJobsiteAt: '', completedAt: '',
+        status: 'preload', counted: false, association: owner.how, preload: { markedAt: t.preload.at },
+      };
+    }
     const completed = tripIsCompleted(t);
     const finalized = l.approvalStatus === 'submitted' || l.approvalStatus === 'approved' || !!l.allTripsDone;
     const st = t.isoStamps || {};
@@ -6065,6 +6452,7 @@ function dailyLogContent(driverId, date) {
       ticketNumber: t.ticket ? t.ticket.number || '' : '', ticketSource: t.ticket ? t.ticket.source || '' : '', netTons: t.ticket && t.ticket.netTons != null ? Number(t.ticket.netTons) : null,
       startAt: st.start || '', arrivedPickupAt: st.arrivedPickup || '', loadedAt: st.loadedAt || '', arrivedJobsiteAt: st.arrivedJobsite || '', completedAt: st.completed || '',
       status: completed ? 'completed' : (finalized ? 'not-completed' : 'in-progress'), counted: completed, association: owner.how,
+      ...(preloadDelivery ? { preloadDelivery: { loadedOn } } : {}),
     };
   });
   const totals = {
@@ -6073,13 +6461,17 @@ function dailyLogContent(driverId, date) {
     ticketsOnCompleted: tripRows.filter(r => r.counted && r.ticketNumber).length,
     milesToday, billableMiles: miles.billableMiles, nonBillableMiles: miles.nonBillableMiles, totalHours: hours.totalHours, breakMinutes,
   };
-  const inspections = shifts.map(dailyLogInspection);
+  const inspections = shifts.flatMap(sh => [dailyLogInspection(sh), ...(sh.inspections || []).map(i => dailyLogInspection({ ...sh, inspection: i, startTruckNum: i.truckNum }))]);
   if (first && inspections.some(i => !i.recorded)) exceptions.push({ code: 'inspection_missing', text: 'No pre-trip inspection is recorded for this day — the checklist is left blank' });
   const fuel = shifts.flatMap(s => fuelLive(s).map(f => ({ ...fuelPublic(f), shiftId: s.id })));
   if (first && !fuel.length) exceptions.push({ code: 'fuel_none', text: 'No fuel purchase recorded' });
   const comments = [];
   inspections.forEach(i => { if (i.recorded && !i.satisfactory) comments.push({ kind: 'defect', text: `Pre-trip defects (${i.truckNum}): ${i.defects.join(', ')}` }); if (i.remarks) comments.push({ kind: 'remark', text: `Inspection remarks (${i.truckNum}): ${i.remarks}` }); });
+  const preloadRows = tripRows.filter(r => r.status === 'preload');
+  preloadRows.forEach(r => comments.push({ kind: 'preload', text: `Pre-load: ${r.material} on ${r.poNumber || r.loadId}${r.ticketNumber ? ` (ticket ${r.ticketNumber})` : ''} loaded at ${r.startLocation} for delivery on a later day — not a delivery today` }));
   shifts.forEach(s => {
+    (s.vehicleReports || []).forEach(q => comments.push({ kind: 'vehicle-report', text: `End-of-day vehicle report — ${vehicleLabel(q)}: ${q.noDefect ? 'no defects found or reported today' : [q.defects.length ? `defects found: ${q.defects.join(', ')} (${q.remarks})` : 'no new defects at the end of the day', ...(q.reportedEarlier || []).map(e => `reported at the ${e.source}: ${e.defects.join(', ')}`)].join('; ')} — signed ${fmtClock(q.signedAt)}` }));
+    if (s.dvir && s.status === 'closed' && !(s.vehicleReports || []).length) exceptions.push({ code: 'vehicle_report_missing', text: 'No end-of-day vehicle report was made for this day (the day was closed by the office) — none is invented' });
     if (s.notes) comments.push({ kind: 'note', text: s.notes });
     (s.events || []).forEach(e => {
       if (e.type === 'truck-change') comments.push({ kind: 'event', text: `Truck change ${fmtClock(e.at)}: ${e.fromTruckNum} at ${Number(e.fromOdometer).toLocaleString()} → ${e.toTruckNum} at ${Number(e.toOdometer).toLocaleString()}` });
@@ -6250,7 +6642,7 @@ function dailyLogPage(log, { signedView } = {}) {
     <td class="r">${r.kind === 'freight' ? `${r.loads}${r.trips > r.loads ? ` <span class="sub2">(${r.trips - r.loads} not completed)</span>` : ''}` : ''}</td></tr>`).join('');
   const tripRows = log.trips.map(r => `<tr class="${r.counted ? '' : 'flag'}"><td>${r.tripNum}</td><td>${esc(r.poNumber || '—')}</td><td>${esc(r.customer)}</td><td>${esc(r.material)}</td>
     <td>${esc(r.startLocation)}</td><td>${esc(r.destination)}</td><td>${esc(r.ticketNumber || '—')}</td><td class="r">${r.netTons == null ? '—' : r.netTons.toFixed(2)}</td>
-    <td>${t(r.startAt)}</td><td>${t(r.loadedAt)}</td><td>${t(r.completedAt)}</td><td>${r.status === 'completed' ? 'Completed' : r.status === 'in-progress' ? 'In progress' : 'Not completed'}${r.association === 'clock' ? ' · no day open' : ''}</td></tr>`).join('');
+    <td>${t(r.startAt)}</td><td>${t(r.loadedAt)}</td><td>${t(r.completedAt)}</td><td>${r.status === 'preload' ? 'Pre-load — loaded for a later day' : r.status === 'completed' ? (r.preloadDelivery ? `Completed (pre-loaded ${esc(r.preloadDelivery.loadedOn)})` : 'Completed') : r.status === 'in-progress' ? 'In progress' : 'Not completed'}${r.association === 'clock' ? ' · no day open' : ''}</td></tr>`).join('');
   const insp = log.inspections;
   const checklist = (insp.length ? insp : [{ recorded: false, checklist: INSPECTION_ITEMS.map(name => ({ name, state: 'blank' })) }]).map(i => `<div class="block">
     ${insp.length > 1 ? `<div class="sub2"><b>${esc(i.truckNum)}</b></div>` : ''}
@@ -6465,6 +6857,7 @@ app.post('/api/loads/:id/approve', reqMgr, async (req, res) => {
     ...(tons.openTickets.length ? { openTickets: tons.openTickets.map(t => t.number) } : {}),
     ...(check.ready ? {} : { approvedWithWarnings: check.warnings }),
   });
+  issueDocsForLoad(l, req.session.user, 'approved');
   await saveData();
   res.json({ success: true, approvedWithWarnings: check.ready ? [] : check.warnings });
 });
@@ -7000,6 +7393,9 @@ app.post('/api/billing-batches', reqMgr, async (req, res) => {
       totalTons: g.totalTons,
       totalAmount: g.totalAmount,
       lineItems: g.lineItems,
+      // The basis this invoice was priced on, where it came from, and whether a
+      // person had confirmed it — frozen here with the lines.
+      billingBasis: (() => { const l0 = (g.loadIds || []).map(id => store.loads.find(x => x.id === id)).find(Boolean); const bb = billingBasisOf(l0 ? (findPoAnywhere(l0.poId) || {}) : {}); return { ...bb, words: BILLING_BASIS_WORDS[bb.basis], frozenAt: new Date().toISOString() }; })(),
       ticketImageRefs: g.ticketImages,
       ticketNumbers: g.ticketNumbers || [],
       signatureImageRefs: g.signatureImages,
@@ -7026,7 +7422,7 @@ app.post('/api/billing-batches', reqMgr, async (req, res) => {
       // frozen with the batch: a later change to the customer's billing basis
       // must not re-price a sent invoice on Load Details, the review or
       // Profitability.
-      l.billingBasisFixed = customerBillingBasis((findPoAnywhere(l.poId) || {}).customer);
+      { const bb = billingBasisOf(findPoAnywhere(l.poId) || {}); l.billingBasisFixed = bb.basis; l.billingBasisConfirmed = bb.confirmed; l.billingBasisSource = bb.source; }
       // A default customer rate was a placeholder until now. The line this
       // batch froze is the load's rate from here on, so Load Details,
       // Profitability and the end-of-day review say what the invoice says.
@@ -7465,7 +7861,7 @@ app.post('/api/billing-batches/:id/void', reqMgr, async (req, res) => {
       l.billingBatchId = '';
       // A rate this batch fixed is a placeholder again, resolved live from the list.
       if (l.customerRateFixedBy === b.id) { l.customerRateIsDefault = true; l.customerRateFixedBy = ''; }
-      l.billingBasisFixed = '';   // the basis follows the customer again until the next batch
+      l.billingBasisFixed = ''; delete l.billingBasisConfirmed; delete l.billingBasisSource;   // the basis follows the order again until the next batch
       l.billStatus = 'ready';     // back to ready-to-bill so a corrected batch can pick it up
       l.qbInvoiceId = '';
       l.qbInvoiceNumber = '';
@@ -8417,12 +8813,13 @@ app.get('/api/customers', reqMgr, (req, res) => {
   res.json({ customers: annotated });
 });
 
-const BILLING_BASES = ['planned', 'actual'];
+
 app.post('/api/customers', reqMgr, async (req, res) => {
   const { name, code, address, city, phone, email, notes, billingBasis } = req.body;
   const trimmed = String(name || '').trim();
   if (!trimmed) return res.status(400).json({ error: 'Customer name required' });
-  if (billingBasis !== undefined && !BILLING_BASES.includes(billingBasis)) return res.status(400).json({ error: 'billingBasis must be "planned" or "actual"' });
+  if (billingBasis !== undefined && !BILLING_BASES.includes(billingBasis)) return res.status(400).json({ error: 'billingBasis must be "planned", "actual" or "contract"' });
+  if (billingBasis === 'contract' && String(req.body.billingBasisNote || '').trim().length < 3) return res.status(400).json({ error: 'Say what the contract bills on (billingBasisNote)' });
   // Reject duplicates (case-insensitive). This is the whole point of the master.
   const lc = trimmed.toLowerCase();
   if ((store.customers || []).some(c => String(c.name || '').toLowerCase().trim() === lc)) {
@@ -8439,6 +8836,8 @@ app.post('/api/customers', reqMgr, async (req, res) => {
     notes:   String(notes   || '').trim(),
     // planned = quantity-per-load rule (25 t); actual = confirmed ticket tons
     billingBasis: billingBasis || 'planned',
+    // Set only when a person chose it; without these the basis reads as assumed.
+    ...(billingBasis ? { billingBasisSetAt: new Date().toISOString(), billingBasisSetBy: req.session.user.displayName || req.session.user.username, billingBasisNote: String(req.body.billingBasisNote || '').trim() } : {}),
     active:  true,
     createdAt: new Date().toISOString(),
   };
@@ -8462,7 +8861,8 @@ app.put('/api/customers/:id', reqMgr, async (req, res) => {
   }
   // Every refusal comes before the first change: a 400 here must not leave
   // the master renamed while its POs and prices still carry the old name.
-  if (req.body.billingBasis !== undefined && !BILLING_BASES.includes(req.body.billingBasis)) return res.status(400).json({ error: 'billingBasis must be "planned" or "actual"' });
+  if (req.body.billingBasis !== undefined && !BILLING_BASES.includes(req.body.billingBasis)) return res.status(400).json({ error: 'billingBasis must be "planned", "actual" or "contract"' });
+  if (req.body.billingBasis === 'contract' && String(req.body.billingBasisNote ?? c.billingBasisNote ?? '').trim().length < 3) return res.status(400).json({ error: 'Say what the contract bills on (billingBasisNote)' });
   // Apply changes
   c.name = newName;
   if (req.body.code    !== undefined) c.code    = String(req.body.code    || '').trim();
@@ -8475,8 +8875,12 @@ app.put('/api/customers/:id', reqMgr, async (req, res) => {
   if (req.body.billingBasis !== undefined) {
     if (req.body.billingBasis !== (c.billingBasis || 'planned')) {
       logAction(req.session.user, 'changed-billing-basis', c.id, { customer: c.name, from: c.billingBasis || 'planned', to: req.body.billingBasis });
+    } else if (!c.billingBasisSetAt) {
+      logAction(req.session.user, 'confirmed-billing-basis', c.id, { customer: c.name, basis: req.body.billingBasis });
     }
     c.billingBasis = req.body.billingBasis;
+    c.billingBasisSetAt = new Date().toISOString(); c.billingBasisSetBy = req.session.user.displayName || req.session.user.username;
+    if (req.body.billingBasisNote !== undefined) c.billingBasisNote = String(req.body.billingBasisNote || '').trim();
   }
   // If the name changed, propagate to existing POs and re-key any pricing.
   // POs store the customer NAME (so all the existing pricing/billing/reports
@@ -9976,6 +10380,8 @@ function classifyDay(board) {
         // Every trip delivered but not submitted: the hauling is done, the
         // driver's signature and submission are what is missing.
         const allDone = (Number(r.loadsAssigned) || 0) > 0 && (Number(r.loadsDelivered) || 0) >= Number(r.loadsAssigned);
+        const pl = (l.trips || []).find(t => t.preload && !tripIsCompleted(t));
+        if (pl) { open(`pre-loaded ${pl.preload.date}${pl.ticket && pl.ticket.number ? ` (ticket ${pl.ticket.number})` : ''} for delivery on a later day — loaded, not yet delivered`, 'the driver delivers it'); break; }
         if (carried && allDone) attn(`all ${r.loadsAssigned} delivered on ${r.deliveryDate}, not yet submitted`, 'the driver signs and submits from the phone, or the office moves it to today');
         else if (carried) attn(`unfinished since ${r.deliveryDate} — ${where}`, 'the driver finishes it or stops early');
         else if (allDone) open(`all ${r.loadsAssigned} delivered — waiting for the driver's submission`);
@@ -10043,6 +10449,9 @@ function classifyDay(board) {
     reconciliation.push(notSubmitted ? `${n(notSubmitted, 'load has', 'loads have')} deliveries but ${notSubmitted === 1 ? 'is' : 'are'} not submitted (still open or sent back).` : 'Every delivered load is submitted, approved or billed.');
   }
   if (carriedRows.length) reconciliation.push(`${n(carriedRows.length, 'load', 'loads')} carried from earlier days (${n(carriedDelivered, 'delivery', 'deliveries')} on record there).`);
+  const assumedBasis = [...new Set(items.filter(i => i.bucket === 'awaiting-approval' || i.bucket === 'ready-to-bill').map(i => store.loads.find(x => x.id === i.id)).filter(Boolean)
+    .filter(l => { const b0 = billingSummary(l); return b0.unit === 'ton' && !b0.unconfigured && b0.basisSource === 'assumed'; }).map(l => (findPoAnywhere(l.poId) || {}).customer).filter(Boolean))];
+  if (assumedBasis.length) reconciliation.push(`Billing basis not confirmed for ${assumedBasis.join(', ')} — planned tons are assumed until someone sets it on the customer or the order.`);
   const defaults = items.filter(i => i.reasons.some(x => x.startsWith('default customer rate'))).length;
   if (defaults) reconciliation.push(`${n(defaults, 'load is', 'loads are')} priced at a default customer rate.`);
   const estimates = items.filter(i => i.reasons.some(x => x.startsWith('vendor cost at a default rate'))).length;
@@ -10112,10 +10521,14 @@ function classifyDriverDays(board) {
       if (covered.has(e.code)) continue;
       if (e.code === 'fuel_none') { add(e.code, 'no fuel purchase recorded', 'note'); continue; }
       if (e.code === 'multiple_shifts') { add(e.code, e.text, 'note'); continue; }
+      if (e.code === 'vehicle_report_missing') { add(e.code, e.text, 'attention', 'nothing can be signed for the driver; acknowledge it with what happened'); continue; }
       // A trip under way on a day that is still open today is the day's work, not an exception yet.
       if (e.code === 'trip_incomplete' && board.isToday && (log.status === 'open' || log.status === 'no-day')) { add(e.code, e.text.replace('was not completed', 'is not completed yet'), 'open'); continue; }
       add(e.code, e.text, 'attention', e.code === 'inspection_missing' ? 'no inspection exists for this day; acknowledge it' : e.code === 'miles_unknown' ? 'correct the reading with the driver, or acknowledge it' : '');
     }
+    for (const r of log.trips.filter(t => t.status === 'preload')) add('preload', `pre-load: ${r.material} on ${r.poNumber || r.loadId}${r.ticketNumber ? ` (ticket ${r.ticketNumber})` : ''} loaded for a later day — not an unfinished delivery`, 'note');
+    // Every truck driven needs its own pre-trip inspection on record.
+    for (const sh of dailyLogShifts(driverId, day)) for (const rec of dvirRecords(sh)) if (!rec.preTrip && sh.dvir) add('pretrip_missing', `${rec.truckNum} was driven with no pre-trip inspection on record`, 'attention', 'nothing can be added after the fact; acknowledge it with what happened');
     const hrs = log.hours || {};
     if (h.shiftStatus === 'closed') {
       if (hrs.totalHours == null) add('hours_unknown', 'hours cannot be computed for this day', 'attention');

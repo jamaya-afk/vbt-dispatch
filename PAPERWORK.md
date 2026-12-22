@@ -406,3 +406,99 @@ Freight Bill and the Daily Log rows both need them).
    record, or define a pre-load as its own kind of trip.
 4. Odometer workflow A and B (9.3).
 5. The priced internal ticket (ticket-number series, terms, pickup/delivery).
+
+
+---
+
+## 10. Inspection workflow, checklist, billing basis, pre-loads, document integrity (final pass)
+
+### 10.1 What the requirements reference asks, and what VBT now records
+
+Reference: 13 CCR §1215 and §1234, 49 CFR §396.11, FMCSA guidance. **This is a
+record of what was built against that reference, not a claim of compliance.**
+The regulation texts could not be opened from the development environment, so
+the requirement column is the owner's statement of the reference plus what
+search results over the texts returned; the applicable vehicle classes
+(tractor, end dump, transfer, pup trailers; intrastate or interstate) change
+what applies. The carrier's compliance adviser must confirm before this is
+relied on.
+
+| Requirement (as referenced) | VBT now | Still to confirm or missing |
+|---|---|---|
+| Pre-trip inspection before the driver operates a vehicle | Start day cannot open without an item-by-item inspection of the truck, signed | — |
+| …each truck, including a replacement mid-day | Truck change is refused without the same inspection of the new truck | — |
+| Truck and every attached trailer identified | Each inspection and report names the truck and the trailer on it | One trailer per truck is modelled; doubles/pups as two trailers are not |
+| Written report at the completion of the day's work, for every vehicle operated | End day requires a report per vehicle driven, signed | A day the office closes has none — flagged, never invented |
+| Report covers defects discovered by or reported to the driver | Defects from the day's pre-trip are folded into that vehicle's end-of-day report | Defects reported to the driver by others mid-day are entered by him at End day only |
+| Explicit no-defect result | "No defects found or reported today" is its own answer; nothing is pre-selected | — |
+| Driver signs | Pre-trip signature and end-of-day signature, server-timed | — |
+| Defect likely to affect safe operation corrected before dispatch, and certified | Blocking list holds the truck on every dispatch path; clearance by an admin with repair and person responsible | **Which defects are "likely to affect safe operation" is a judgement — the blocking list needs the adviser's confirmation.** The mechanic's own signature image is not captured (name only) |
+| Next driver reviews the last report and acknowledges repairs | Open defect reports must be acknowledged; the last end-of-day report is shown and recorded | No driver signature on the *certification of repair* itself |
+| Reports retained (three months referenced) and retrievable | Listed and printed by date, truck, driver; nothing prunes them; tested at 120 days | Retention depends on the database backups, which are outside the app |
+
+### 10.2 Checklist comparison
+
+| Component | Legally required (per the reference) | On Valley Best's paper | VBT item | Blocking |
+|---|---|---|---|---|
+| Service brakes | yes | Brake Inspection | Brakes | yes |
+| Trailer brake connections | yes | Connections | Trailer brake connections | yes |
+| Parking brake | yes | (asked for by the owner) | Parking brake | yes |
+| Steering | yes | Steering System | Steering | yes |
+| Lighting and reflectors | yes | Lights/Reflectors | Lights and reflectors | no |
+| Tires | yes | Tires & Wheels | Tires and wheels | yes |
+| Wheels and rims | yes | Tires & Wheels | Tires and wheels (one item for both) | yes |
+| Horn | yes | Horn & Wipers | Horn | no |
+| Windshield wipers | yes | Horn & Wipers | Windshield and wipers | no |
+| Mirrors | yes | Mirrors | Mirrors | no |
+| Coupling devices | yes | Coupling Devices | Coupling / fifth wheel | yes |
+| Emergency equipment | yes | Fire Extinguisher | Emergency equipment | no |
+| Oil and water | no — company | Oil & Water | Oil and water | no |
+| Proof of insurance / registration | no — company | Proof of Ins/Registration | Insurance and registration | no |
+| Fluid leaks | no — reminder | — | Fluid leaks | no |
+| Trailer body and tarp | no — reminder | — | Trailer and tarp | no |
+
+Not on the list, and said plainly: the DOT form in the packet has about 45
+tractor items and 14 trailer items (air compressor, air lines, battery, belts
+and hoses, exhaust, frame, fuel tanks, suspension, landing gear, king pin,
+doors, roof, …). VBT asks the 12 referenced components plus the company's
+items. Whether the longer form is required, and whether tires and wheels may
+share one line, is for the adviser.
+
+### 10.3 Billing basis
+
+See README "Billing basis". Three bases (planned, scale-ticket, contract);
+source is the order, else the customer when a person set it, else *assumed*.
+Frozen on the batch as `billingBasis { basis, source, confirmed, setBy, note,
+frozenAt }` and on each load. **Not built:** a billing-basis control on the
+New PO / Edit PO screens (the order override is an API operation today), and a
+rule that refuses to batch a customer whose basis nobody has confirmed — that
+is the owner's decision (10.6).
+
+### 10.4 Pre-loads
+
+See README "Pre-loads". The driver marks it at End day; the office has no
+screen to mark or unmark one afterwards (the audit log records the mark).
+
+### 10.5 Document integrity
+
+| Document | Fixed when | What keeps it | A later change to the record |
+|---|---|---|---|
+| Daily Log | the driver signs | snapshot + hash on the shift; earlier signatures kept | reads "changed since signed", names the sections, asks for a new signature; `?signed=1` serves what was signed |
+| Pre-trip inspection, end-of-day vehicle report | recorded | stored once on the shift; no edit route | cannot change; a correction is a new defect-report history entry |
+| Delivery ticket | the load is approved | issued page + fingerprint + who/when | the issued page is shown with a notice; `?current=1` for the record now |
+| Freight Bill | the freight locks | same | same |
+| Billing batch / packet | the batch is made | lines, amounts and basis on the batch | never re-priced; the packet prints tickets as issued |
+
+Corrections stay traceable through the audit log (user, time, and the reason
+wherever the operation asks for one: void, restore, unbill, date move, freight
+edit, defect clearance and reopen, basis change, review acknowledgment).
+
+### 10.6 Decisions and confirmations still open
+
+Business (owner): the billing basis of each customer; whether an unconfirmed
+basis should block batching; whether pre-loads should also be markable by the
+office; the priced internal ticket; odometer workflow (9.3).
+Compliance adviser: everything in 10.1's last column and 10.2's closing
+paragraph — in particular the blocking list, the item list for these vehicle
+classes, whether the end-of-day report as built meets the written-report
+requirement, and retention.
