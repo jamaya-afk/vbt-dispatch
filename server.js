@@ -194,7 +194,10 @@ app.disable('x-powered-by');
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Referrer-Policy', 'same-origin');
+  // Other sites learn only this site's address, never the page. Not
+  // 'same-origin': OpenStreetMap refuses map tiles to a site that does not
+  // name itself, and the Fleet Map goes blank.
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   if (IS_PROD) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
   next();
 });
