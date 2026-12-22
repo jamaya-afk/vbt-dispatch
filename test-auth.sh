@@ -31,6 +31,7 @@ suite() { # $1 = label
   H=$(curl -s -D - -o /dev/null $B/login)
   chk "responses forbid framing by other sites, forbid content sniffing and do not name the framework" \
     "$(echo "$H" | grep -ci '^x-frame-options: SAMEORIGIN'),$(echo "$H" | grep -ci '^x-content-type-options: nosniff'),$(echo "$H" | grep -ci '^x-powered-by')" "1,1,0"
+  chk "the map can load: other sites are told this site's address (OpenStreetMap refuses tiles without it), never the page" "$(echo "$H" | grep -i '^referrer-policy' | tr -d '\r' | cut -d' ' -f2)" "strict-origin-when-cross-origin"
   chk "a signed-out API call answers JSON 401 session_expired" "$(code $B/api/data) $(curl -s $B/api/data | jq "d['error']")" "401 session_expired"
   chk "a signed-out page still goes to the login form" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' $B/app/ | loc)" "302 /login"
 
