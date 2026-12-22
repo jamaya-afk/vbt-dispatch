@@ -46,6 +46,12 @@ let pass = 0, fail = 0; const chk = (n, g, w) => { g = String(g); w = String(w);
     await p.evaluate(() => renderSchedule()); await p.waitForTimeout(500);
     chk("the office sees 2 submitted and the job still owing 5", `${/submitted.*2\/2 Fill Sand.*Job: 2 of 7 done, 5 owed/.test(await card('beryle', today))} ${await p.locator('.wk-owed').count()}`, 'true 1');
     await p.click('.wk-chip'); chk('the job window reads ordered, delivered, owed', (await p.locator('.wk-sum').innerText()).replace(/\s+/g, ' '), await p.evaluate(() => { const o = wk.orders[0]; return `7 ordered 2 delivered 5 owed ${o.placed} on a day`; }));
+    // The map pictures come from OpenStreetMap, which refuses requests that do
+    // not say which site is asking (the Referer header).
+    const refs = []; await p.route('**://tile.openstreetmap.org/**', async r => { refs.push((await r.request().allHeaders()).referer || 'none'); r.fulfill({ contentType: 'image/png', body: Buffer.from(PNG.split(',')[1], 'base64') }); });
+    await p.keyboard.press('Escape'); await p.evaluate(() => { document.querySelectorAll('.modal-bg.wk-modal').forEach(m => m.remove()); goTab('map'); });
+    for (let i = 0; i < 30 && !refs.length; i++) await p.waitForTimeout(200);
+    chk('every map picture request names the site, and only the site, never the page', refs.length ? [...new Set(refs)].join() : 'no tiles asked for', B + '/');
     chk('no page errors', errs.join(' | '), '');
   } catch (e) { fail++; console.log('  FAIL  the suite stopped:', e.message); }
   finally { if (br) await br.close(); srv.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
