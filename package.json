@@ -11,7 +11,8 @@
     "test:browser": "node test-browser.js",
     "test:scenario": "bash test-scenario-day.sh",
     "test:auth": "bash test-auth.sh",
-    "test:paperwork": "bash test-paperwork.sh"
+    "test:paperwork": "bash test-paperwork.sh",
+    "test:schedule": "node test-schedule.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.78.0",

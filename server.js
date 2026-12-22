@@ -1462,6 +1462,10 @@ function normalizeStore() {
   if (!Array.isArray(store.shifts)) store.shifts = [];
   if (!Array.isArray(store.defectReports)) store.defectReports = [];
   if (!Array.isArray(store.reviewAcks)) store.reviewAcks = [];
+  // Weekly schedule: orders (what a job owes), outside haulers, the day's office number.
+  if (!Array.isArray(store.jobOrders)) store.jobOrders = [];
+  if (!Array.isArray(store.haulers)) store.haulers = [];
+  if (!store.scheduleDays || typeof store.scheduleDays !== 'object' || Array.isArray(store.scheduleDays)) store.scheduleDays = {};
   if (!store.issuedDocs || typeof store.issuedDocs !== 'object' || Array.isArray(store.issuedDocs)) store.issuedDocs = {};
   if (!Array.isArray(store.freightSegments)) store.freightSegments = [];
   store.trailers.forEach(t => { if (t.active === undefined) t.active = true; if (!t.status) t.status = 'available'; });
@@ -2028,7 +2032,7 @@ async function applyLocationRequest(rec, body, user, addressText) {
 function withPickup(l) {
   const po = store.pos.find(p => p.id === l.poId) || {};
   const segs = segmentsForLoad(l).map(s => { const p = segmentPublic(s); return { id: p.id, customer: p.customer, originName: p.originName, destinationLabel: p.destinationLabel, status: p.status, locked: p.locked, timeStart: p.timeStart, timeEnd: p.timeEnd, odStart: p.odStart, odEnd: p.odEnd, billableMiles: p.billableMiles, billableHours: p.billableHours, tripCount: p.tripCount, loadIds: p.loadIds }; });
-  return { ...l, pickup: resolvePickupYard(l, po), trailer: trailerPublic(getTrailerForLoad(l)), tons: loadTons(l), segments: segs, billing: billingSummary(l),
+  return { ...l, ...(l.orderId ? { order: schedule.forDriver(l) } : {}), pickup: resolvePickupYard(l, po), trailer: trailerPublic(getTrailerForLoad(l)), tons: loadTons(l), segments: segs, billing: billingSummary(l),
     // The approval checklist rides along only while a load waits for approval.
     ...(l.approvalStatus === 'submitted' ? { approval: approvalChecklist(l) } : {}) };
 }
@@ -4011,6 +4015,8 @@ app.get('/api/my-dispatch', reqAuth, (req, res) => {
       loadsDelivered: l.loadsDelivered,
       tripsCompleted: completedTripCount(l),   // what "Stop early" will submit: the completed trips, never a typed number
       notes: po.notes || '',
+      order: schedule.forDriver(l),   // the shared job: lots, superintendent, what is still owed
+      officeNumber: l.officeNumber || '',
       deliveryDate: l.deliveryDate,
       timestamps: l.timestamps || {},
       pod: l.pod || {},
@@ -4426,6 +4432,9 @@ app.put('/api/pos/:id', reqMgr, async (req, res) => {
     if (!next.poNumber) return res.status(400).json({ error: 'PO number cannot be blank' });
     if (findPoByNumber(next.poNumber, old.id)) return res.status(409).json({ error: duplicatePoMessage(next.poNumber), duplicate: true });
   }
+  // Work from the weekly schedule sits on several days; one PO date must not
+  // pull it all onto one of them.
+  if (changed('deliveryDate') && mine.some(l => l.orderId)) return res.status(409).json({ error: 'This job is on the weekly schedule. Move its days there — the PO date does not move them.', code: 'scheduled_weekly' });
   const operational = mine.filter(loadIsOperational);
 
   // Date: operational loads follow; work in progress and history keep theirs.
@@ -4616,6 +4625,8 @@ app.delete('/api/pos/:id', reqMgr, async (req, res) => {
       blockingLoadIds: blocking.map(l => l.id),
     });
   }
+  if (schedule.ordersOfPo(req.params.id).some(o => o.deliveredBefore || (o.haulerRuns || []).some(r => r.delivered))) return res.status(403).json({ error: 'Loads are recorded as delivered on this job (before the app, or by an outside hauler). Close its orders on the weekly schedule instead.' });
+  schedule.removeOrdersOfPo(req.params.id);
   const deletedPo = store.pos[idx];
   const linkedCount = store.loads.filter(l => l.poId === req.params.id).length;
   store.pos.splice(idx, 1);
@@ -4819,6 +4830,11 @@ app.post('/api/loads/:id/trip-action', reqAuth, async (req, res) => {
     const dayTruck = (openShiftFor(l.truckId) || {}).truckId;
     if (refuseHeldTruck(res, l.truckUnitId) || (dayTruck && dayTruck !== l.truckUnitId && refuseHeldTruck(res, dayTruck))) return;
   }
+  // A load placed from the weekly schedule draws on its order: the driver's
+  // count is his share, and the order says whether there is another to haul.
+  if (action === 'start-trip' && l.orderId && !(l.trips || [])[activeTripIdx(l)]) {
+    const no = schedule.beforeStart(l, u); if (no) return res.status(no.status).json(no.body);
+  }
   if (action === 'start-trip' && (l.loadsDelivered || 0) >= l.loadsAssigned) {
     return res.status(400).json({ error: 'All assigned loads already delivered — submit when ready' });
   }
@@ -4974,6 +4990,7 @@ app.post('/api/loads/:id/trip-action', reqAuth, async (req, res) => {
     if (willComplete) stampBoth('completed');
     l.loadsDelivered = completed;
     l.isPartial = completed < l.loadsAssigned;
+    schedule.onSubmit(l, u);   // on a scheduled order, what he did not haul goes back to the order
 
     l.approvalStatus = 'submitted';
     l.submittedAt    = new Date().toISOString();
@@ -5454,6 +5471,7 @@ function deliveryTicketLive(l) {
   <div class="sub">${esc(fmtLogDate(l.deliveryDate || ''))} · <span class="stamp ${final ? 'final' : 'draft'}">${l.voided ? 'VOID' : final ? `FINAL — approved by ${esc(l.approvedBy || 'the office')}${l.approvedAt ? ' ' + esc(fmtClock(l.approvedAt)) : ''}${checks.length ? ' with the exceptions below' : ''}` : l.approvalStatus === 'submitted' ? 'DRAFT — awaiting approval' : 'DRAFT — not yet submitted'}</span></div>
   <div class="grid">${kv('Customer', po.customer)}${kv('PO', po.poNumber)}${kv('Job', po.job)}${kv('Deliver to', destinationLabelOf(po))}
     ${kv('Material', l.material)}${kv('Driver', l.driverName)}${kv('Truck', truck ? truck.truckNum : '')}${kv('Trailer', trailer ? trailer.number : '')}
+    ${(() => { const jo = l.orderId && schedule.orderById(l.orderId); return `${jo && jo.lots ? kv('Lots', jo.lots) : ''}${l.officeNumber ? kv('Office no.', l.officeNumber) : ''}`; })()}
     ${kv('Loads delivered', `${dr.count} of ${l.loadsAssigned} planned`)}${kv('Ticket tons', tons.actualTons ? tons.actualTons.toFixed(2) : '—')}${kv('Planned tons', tons.plannedTons != null ? Number(tons.plannedTons).toFixed(2) : '—')}</div>
   ${checks.length ? `<div class="block" style="border-color:#c00"><b>${final ? 'Exceptions on this record — it was approved with them' : 'Exceptions on this record — to resolve before approval'}</b><ul style="margin:6px 0 0 18px">${checks.map(c => `<li>${esc(c)}</li>`).join('')}</ul></div>` : ''}
   <h2>Trips</h2><table><tr><th>#</th><th>Pickup yard</th><th>Ticket</th><th class="r">Net tons</th><th>Truck</th><th>Loaded</th><th>Delivered</th><th>Status</th></tr>${rows || '<tr><td colspan="8">No trips recorded</td></tr>'}</table>
@@ -9714,7 +9732,8 @@ app.post('/api/history/archive', reqMgr, async (req, res) => {
   // Only archive POs whose ALL loads are billed (otherwise leave the PO active)
   const fullyBilledPos = [...billedPoIds].filter(pid => {
     const all = store.loads.filter(l => l.poId === pid && !l.voided);
-    return all.length > 0 && all.every(l => l.billStatus === 'billed' && batchSettled(l));
+    // A job on the weekly schedule keeps its PO live: more loads are ordered under the same code.
+    return all.length > 0 && !schedule.ordersOfPo(pid).length && all.every(l => l.billStatus === 'billed' && batchSettled(l));
   });
   const archivedPos = store.pos.filter(p => fullyBilledPos.includes(p.id));
 
@@ -10168,6 +10187,7 @@ function officeFingerprint(day) {
     'lx:' + linxup.version,   // a new truck position or tracker change repaints the board
     'dr:' + (store.defectReports || []).filter(r => r.status === 'open').map(r => r.id).sort().join(','),   // a defect reported or cleared
     'cal:' + calendarFingerprint(),   // any scheduled day changing repaints the calendar
+    'wk:' + schedule.fingerprint(),   // an order, an outside hauler or a day number changed
     'd:' + todayStr(),   // midnight repaints an open screen onto the new day
   ].join('|');
   return require('crypto').createHash('sha1').update(dispatchFingerprint(dayLoads) + '#' + extra).digest('hex').slice(0, 16);
@@ -11032,6 +11052,37 @@ app.get('/api/notifications/log', reqMgr, (req, res) => {
 // Drivers are in the field and the dispatcher may be on a phone. One bad
 // request must degrade to a 500 for that caller — never take the whole
 // dispatch system offline for everyone.
+// ── WEEKLY SCHEDULE (schedule.js) ────────────────────────────────────────────
+function canonicalCustomer(name) {
+  const norm = x => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim(); const k = norm(name); if (!k) return '';
+  const c = (store.customers || []).find(x => norm(x.name) === k); return c ? c.name : String(name).replace(/\s+/g, ' ').trim();
+}
+function createSchedulePo(b, user) {
+  if (!(store.customers || []).some(c => customerKey(c.name) === customerKey(b.customer))) (store.customers = store.customers || []).push({ id: genId('cust', id => store.customers.some(c => c.id === id)), name: b.customer, code: '', address: b.address, city: b.city, phone: '', email: '', notes: '', active: true, createdAt: new Date().toISOString() });
+  const yard = store.vendors.find(v => v.id === b.plannedVendorId);
+  const key = jobsiteKey(b.address, b.city);
+  const pin = (b.address || b.city) ? bestJobsitePin([...store.pos, ...(store.archive || []).flatMap(x => x.pos || [])].filter(x => customerKey(x.customer) === customerKey(b.customer) && jobsiteKey(x.address, x.city) === key)) : null;
+  const po = { ...(pin ? { geo: { ...pin.geo, inheritedFromPoId: pin.po.id, inheritedBy: 'same-address' } } : {}), id: uniqueTimeId('PO', id => !!findPoAnywhere(id)), poNumber: b.poNumber || nextAutoPoNumber(), customer: b.customer, job: b.job, jobCode: b.jobCode, address: b.address, city: b.city,
+    deliveryDate: b.deliveryDate, pickup: yard ? yard.name : 'VBT Yard', plannedVendorId: b.plannedVendorId || 'vbt', notes: '', status: b.deliveryDate > todayStr() ? 'scheduled' : 'active', materials: [], notifications: { enabled: false, contacts: [], events: { ...DEFAULT_NOTIFY_EVENTS } }, createdAt: new Date().toISOString(), fromSchedule: true };
+  store.pos.push(po);
+  logAction(user, 'created-po', po.id, { poNumber: po.poNumber, customer: po.customer, from: 'weekly schedule' });
+  return po;
+}
+const schedule = require('./schedule')(app, {
+  reqMgr, store: () => store, save: () => saveData(), today: todayStr, log: logAction, genId, materials: MATERIALS,
+  rollback: () => { const n = persistence.rollbacks; rollbackStore(new Error('schedule change refused part-way')); persistence.rollbacks = n; },   // a refusal, not a failed save
+  allLoads: allLoadsWithArchive, completedTripCount, isOperational: loadIsOperational, makeLoad: makeLoadForPo, calendarRows, truckHold, holdMessage: HOLD_MSG, conflicts: assignmentConflicts,
+  findPo: id => findPoAnywhere(id), findPoByNumber, jobsiteKey, customerKey, canonicalCustomer, createPo: createSchedulePo,
+  refreshPo: id => { const po = store.pos.find(p => p.id === id); if (po) { po.materials = poMaterialsFromLoads(id); if (store.loads.some(l => l.poId === id && !l.voided)) po.status = poStatusFromLoads(po); } },
+  // Work not begun follows its order: the material's price, the yard's cost, the tons.
+  repriceLoad: (l, { material, yardId, tonsPerLoad }) => {
+    if (material !== l.material) { const r = resolveCustomerRate((findPoAnywhere(l.poId) || {}).customer, material); l.material = material; l.customerRate = r.price; l.customerUnit = r.unit; l.customerRateIsDefault = r.isDefault; }
+    const v = store.vendors.find(x => x.id === yardId), vr = resolveVendorRate(yardId, material);
+    l.vendorId = yardId; l.vendorName = v ? v.name : ''; l.vendorRate = vr.price; l.vendorUnit = vr.unit; l.vendorRateIsDefault = vr.isDefault; l.vendorIsInternal = !!vr.isInternal; l.pricePerUnit = vr.price;
+    l.tonsPerLoad = tonsPerLoad ? Math.round(tonsPerLoad * 100) / 100 : qtyPerLoad('ton', material);
+  },
+});
+
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   // A malformed or oversized request body is the caller's mistake, not ours.
