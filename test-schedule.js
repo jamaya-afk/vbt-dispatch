@@ -123,6 +123,11 @@ const serial = d => Date.parse(d + 'T00:00:00Z') / 864e5 + 25569;
     chk('a day that already had a number keeps it', (await week(T1)).days.find(x => x.date === T1).number, '3085');
     const again = await call(M, 'POST', '/api/schedule/import/commit', { jobs: J });
     chk('the same file again adds nothing', [again.orders, again.already], [0, 2]);
+    const oldWeek = xlsx('Week', [...hd(2, 1, PAST), ...blk(3, 1, 'BILLY', 'LEONARDO', 'TRUCK 12', 'OLD WEEK CO', 'OW-1', '5 LOADS FILL SAND', 'VBT YARD', [[4, 6, 'DELIVERD 2 LOADS']])]);
+    const ow = await call(M, 'POST', '/api/schedule/import/preview', { file: oldWeek }); await call(M, 'POST', '/api/schedule/import/commit', { jobs: ow.jobs });
+    const owO = (await week()).orders.find(o => o.jobCode === 'OW-1');
+    const cw = await call(M, 'POST', '/api/schedule/carry', { date: day(2), orderId: owO.id });
+    chk('a week already past: 3 still owed on no day, then carried with the driver and truck the sheet had', [tot(owO), cw.carried.length, (await week(day(2))).entries.filter(e => e.orderId === owO.id).map(e => [e.driverId, e.truckUnitId, e.loads])], [[5, 2, 3, 0, 3], 1, [['leonardo', 'truck-12', 3]]]);
     chk('a file that is not a schedule is refused in words', [(await call(M, 'POST', '/api/schedule/import/preview', { file: Buffer.from('hello').toString('base64') })).status, (await call(M, 'POST', '/api/schedule/import/preview', { file: xlsx('X', [[1, 1, 'hi']]) })).status], [400, 400]);
 
     console.log('── Carrying the owed work forward ──');

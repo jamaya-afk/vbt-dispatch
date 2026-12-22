@@ -272,6 +272,40 @@ built-in default that is in the source and therefore **public**.
   jobsite, location — are attention items. Telemetry never completes, arrives,
   approves, assigns or bills anything.
 
+## Weekly schedule
+
+The office's week on one screen: drivers across, days down (`schedule.js`,
+`public/schedule.js`). **It is not a second schedule.** Each card is a load on
+Dispatch, the phones, approval and billing, read by its date, driver and truck.
+
+- **An order is what a job owes** ("15 loads of fill sand"), however many
+  drivers haul it. Delivered = completed trips of its loads + loads an outside
+  hauler did + loads delivered before the app. Owed = ordered − delivered.
+- **A driver's count is his share, not a limit.** Blank shares split evenly
+  and re-split when a driver is added or taken off. While the job owes loads he
+  can haul another; trips already out count, so two drivers never go for the
+  same last load. What he does not haul goes back to the job, and his
+  submission is not "incomplete".
+- **Still owed** lists loads on no day. One button puts them on today (or the
+  week shown) with the drivers and trucks each job had last. A job that never
+  had a driver is named, not guessed.
+- **The job code is the PO number**; more loads under a code go on the same PO.
+  The same code at another address is another job and gets `CODE (2)`.
+- **The office's number** (3083, 3084 …) belongs to the day, covers every
+  customer that day, and is stamped on that day's loads until they are
+  submitted.
+- **Outside haulers** have no phone here: the office records their count, with
+  who and when. **Those loads count on the job but do not reach Ready to Bill;
+  bill them by hand.**
+- **Import Excel** reads the dispatch workbook, shows every job to correct and
+  tick, then saves all of it or nothing. Past days create no loads or trips,
+  only the delivered count from the sheet. The same job is not imported twice.
+- Site, lots, superintendent (tap to call) and note show on the driver's phone.
+- A held truck is refused here too. Started work cannot be dragged. A change
+  made on an outdated screen is refused, never merged.
+- Edit PO does not move the dates of a scheduled job, and its PO stays live
+  after its loads are archived.
+
 ## Vehicle inspection, holds and clearance
 
 **Not a statement of regulatory compliance.** The workflow below was built
@@ -437,7 +471,7 @@ Where it is:
 
 ## Tests
 
-Five suites, run one at a time (they share `data.json` and stop any running
+The first five run one at a time (they share `data.json` and stop any running
 server):
 
 ```
@@ -447,6 +481,8 @@ node test-browser.js          # headless Chromium, office and driver screens
 npm run test:scenario         # a five-truck day, start to billing to restart
 npm run test:auth             # bash test-auth.sh — sign-in safety (port 4640; adds a Postgres pass when PG 16 is installed)
 npm run test:paperwork        # bash test-paperwork.sh — inspection, holds and clearance, end-of-day review, documents (port 4660)
+npm run test:schedule         # node test-schedule.js — weekly schedule and Excel import (port 4690, own copy)
+node test-schedule-browser.js # the schedule screen and the driver's card in Chromium (port 4691, own copy)
 ```
 
 ## Data

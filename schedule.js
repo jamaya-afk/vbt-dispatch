@@ -97,7 +97,7 @@ module.exports = function schedule(app, d) {
     const yard = (S().vendors || []).find(v => v.id === o.yardId);
     const days = [...new Set([...loadsOf(o.id, all).map(l => l.deliveryDate), ...(o.haulerRuns || []).map(r => r.date)])].sort();
     return { id: o.id, rev: o.rev, poId: o.poId, poNumber: po.poNumber || '', customer: po.customer || '', jobCode: po.jobCode || '', address: po.address || '', city: po.city || '', siteName: o.siteName || '', lots: o.lots || '',
-      superName: o.superName || '', superPhone: o.superPhone || '', material: o.material, loads: o.loads, tons: o.tons || null, yardId: o.yardId, yardName: yard ? yard.name : '', note: o.note || '', orderedOn: o.orderedOn, closed: o.closed || null, ...orderTotals(o, all), lastDay: days[days.length - 1] || '' };
+      superName: o.superName || '', superPhone: o.superPhone || '', material: o.material, loads: o.loads, tons: o.tons || null, yardId: o.yardId, yardName: yard ? yard.name : '', note: o.note || '', orderedOn: o.orderedOn, closed: o.closed || null, ...orderTotals(o, all), lastDay: days[days.length - 1] || '', hasCrew: (o.crew || []).length > 0 || loadsOf(o.id, all).some(l => l.truckId) };
   }
   app.get('/api/schedule', reqMgr, (req, res) => {
     const today = d.today();
@@ -391,7 +391,7 @@ module.exports = function schedule(app, d) {
       if (t.unplaced <= 0) continue;
       const label = `${(d.findPo(o.poId) || {}).customer || ''} — ${o.material}`;
       const past = loadsOf(o.id).filter(l => l.deliveryDate < date && l.truckId), last = past.map(l => l.deliveryDate).sort().pop();
-      const crew = last ? past.filter(l => l.deliveryDate === last && (S().drivers || []).some(x => x.id === l.truckId && x.active !== false && !(x.status === 'off' && date === d.today()))) : [];
+      const crew = (last ? past.filter(l => l.deliveryDate === last) : o.crew || []).filter(l => (S().drivers || []).some(x => x.id === l.truckId && x.active !== false && !(x.status === 'off' && date === d.today())));
       if (!crew.length) { out.skipped.push({ orderId: o.id, label, why: 'no driver on it before — place it yourself' }); continue; }
       const r = place(o, { date, driverIds: crew.map(l => l.truckId), trucks: Object.fromEntries(crew.map(l => [l.truckId, l.truckUnitId])) }, req, { dropTruck: true, quiet: true });
       if (r.placed) out.carried.push({ orderId: o.id, label, loads: t.unplaced }); out.warnings.push(...r.warnings);
@@ -401,6 +401,9 @@ module.exports = function schedule(app, d) {
 
   // ── The Excel week: read, checked by a person, then saved in one go ────────
   const importCtx = () => ({ drivers: (S().drivers || []).filter(x => x.active !== false).map(x => ({ id: x.id, name: x.name || x.id })), trucks: (S().trucks || []).filter(t => t.active !== false), yards: (S().vendors || []).filter(v => v.active !== false) });
+  // Who was on it the last day the sheet shows: what "the same drivers" means
+  // for a job whose days are already past.
+  const lastCrew = j => { const es = (j.entries || []).filter(e => e.driverId && isDay(e.date)), last = es.map(e => e.date).sort().pop(); return es.filter(e => e.date === last).map(e => ({ truckId: String(e.driverId), truckUnitId: e.truckUnitId || null })); };
   const importKey = j => crypto.createHash('sha1').update([j.key, j.orderedOn].join('|')).digest('hex').slice(0, 16);
   app.post('/api/schedule/import/preview', reqMgr, (req, res) => {
     const b64 = String((req.body || {}).file || '').replace(/^data:[^,]*,/, '');
@@ -419,7 +422,7 @@ module.exports = function schedule(app, d) {
     jobs.forEach((j, i) => {
       if (j.importKey && orders().some(o => o.importKey === j.importKey)) { out.already++; return; }
       try {
-        const o = createOrder({ ...j, deliveredBefore: j.delivered, firstDay: (j.entries || []).map(e => e.date).filter(isDay).sort()[0] }, req, { importKey: j.importKey || '' }, out.warnings);
+        const o = createOrder({ ...j, deliveredBefore: j.delivered, firstDay: (j.entries || []).map(e => e.date).filter(isDay).sort()[0] }, req, { importKey: j.importKey || '', crew: lastCrew(j) }, out.warnings);
         out.orders++;
         // Days already gone create no loads: the app does not invent trips it
         // never saw. What the sheet says was delivered is the count above.
@@ -430,7 +433,7 @@ module.exports = function schedule(app, d) {
           const r = place(o, { date, driverIds: dr.map(e => e.driverId), trucks: Object.fromEntries(dr.map(e => [e.driverId, e.truckUnitId])), haulers: es.filter(e => !e.driverId && e.haulerName).map(e => ({ name: e.haulerName })) }, req, { dropTruck: true, quiet: true });
           out.placed += r.placed; out.warnings.push(...r.warnings);
         }
-      } catch (e) { if (e.refuse) throw new Refuse(e.refuse.status, `${j.customer || 'Job'} ${j.jobCode || ''} (row ${i + 1}): ${e.message} Nothing was saved.`, { ...e.refuse.body, error: undefined, row: i, message: e.message }); throw e; }
+      } catch (e) { if (e.refuse) throw new Refuse(e.refuse.status, `${j.customer || 'Job'} ${j.jobCode || ''} (row ${i + 1}): ${e.message.replace(/\.$/, '')}. Nothing was saved.`, { row: i }); throw e; }
     });
     d.log(req.session.user, 'imported-schedule', b.sheet || 'excel', { orders: out.orders, placed: out.placed, already: out.already });
     return out;
